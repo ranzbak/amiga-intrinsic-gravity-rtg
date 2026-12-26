@@ -5,6 +5,7 @@
 #endif
 #include "draw.h"
 #include "show.h"
+#include "copy.h"
 #ifndef TIMES
 #define TIMES 13
 #endif
@@ -49,17 +50,22 @@ __attribute__((used, externally_visible)) int main(void)
 	return differ ? 3 : 0;
 }
 #else
+static u32 was[MAXH * MAXW / 8];
 static __attribute__((noinline)) void row(int y, const u32 *s)
 {
-	u32 *d = (u32 *)(0x01600000 + y * W * 2);
-	int n;
-	for (n = W / 8; n; n--) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3]; d += 4; s += 4; }
+#ifndef NOCOPY
+	to_card((u32 *)(0x01600000 + y * W * 2), s, was + y * (W / 8), W / 8);
+#endif
 }
 __attribute__((used, externally_visible)) int main(void)
 {
 	unsigned i;
 	if (!show_init(big, HIRES + 0)) return 1;
+#ifdef SMALL                                    /* a quarter of the picture's points, the same shapes: for PROFILE */
+	draw_size(320, 176);
+#endif
 	ammx = 1;
+	for (i = 0; i < W * H / 8; i++) was[i] = MIXED;
 	for (i = 0; i < sizeof when_ / sizeof *when_; i++) { stamp(); show_frame(when_[i], row); stamp(); }
 	return draw_lost ? 2 : 0;
 }

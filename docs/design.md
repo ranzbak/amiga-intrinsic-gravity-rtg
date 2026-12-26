@@ -1,0 +1,57 @@
+# How the port works
+
+## What comes from the original
+
+The PC demo was made with Still's Tooll2, and its archive holds the whole project: 120 operators, with their animation curves,
+images and shader sources. `tools/mkdata.py` reads those and writes `src/data.h`: the curves as key points, the letters
+and symbols as outlines traced from the original's images. The scenes in `src/show.c` and `src/colours.h` were written by hand
+after the operators' graphs and shaders; their units are the original's.
+
+Every scene was then compared side by side with a video capture of the original. (That capture runs 0.46 % too fast; the times here are the
+original's own.) Known differences:
+
+- Glow and motion blur over a whole picture were done by the graphics card. Here a moving shape is drawn up to nine times along its way, and
+  the glow is part of the colour curve. The colour wheel's overlaps are a little paler for that.
+- The cubes at 0:40 have one shade a side while they turn, not a gradient.
+- The smeared ribbons (from 2:23) are worked out at 320x180 and scaled up.
+- The original ends in black at 3:26 while the music fades; the end card with the credits is an addition, as is the start card.
+
+## The renderer (`src/draw.c`, `src/ammx.S`)
+
+A shape is its outline. Each edge adds, in every line it crosses, its colour times the part of the pixel to its right; a running sum
+along the line then gives the shape, with exact soft edges. So shapes only add up, whatever their size, and a picture is one sum of four
+numbers a pixel. A mode turns the sum into light at the end of the line: 1 + 1 = 0 for the black and white scenes, where the original
+used an inverting blend, or a curve for each colour.
+
+- Edges hang in lists by bands of 8 lines (4 with HIRES), so that the sums of a band stay in the data cache.
+- A mark for each 8 pixels tells where something was added. Between marks the colour is constant.
+- The part of an edge left of the screen costs nothing a line: only its sum matters (`left_of()`).
+- `src/copy.h`: blocks of 8 pixels in one colour that the screen shows already
+  are not written to the card again.
+- `src/ammx.S` has the same loops as the C code, bit for bit. `tools/bench` checks that (below).
+
+## The music (`music/mkmod.py`, `src/player.c`)
+
+170 beats a minute, 16 rows a bar, 38 positions of 4 bars. The soundtrack repeats exactly enough that its layers can be cut out where they
+stand alone: a kick, a snare, a bass line of eight bars, four hat loops of two bars. The pads and melodies are what is left of the recording
+after the drums' usual spectrum is taken away.
+
+| Channel | |
+|---|---|
+| 1 and 2 (left, right) | the same: kick, snare, and between them the bass, picked up at the row with 9xx |
+| 3 (right) | pads and melodies, in phrases of four to eight bars |
+| 4 (left) | hats |
+
+`python3 tools/cmpaudio.py` compares the module with the recording: the levels by octave and section, and the rhythm. `tools/cmpplayer.py`
+compares the player with libopenmpt.
+
+## The speed
+
+`STATS` tells it on the machine. `tools/bench/bench.sh` runs single pictures on the AP68080 core's RTL:
+
+    tools/bench/bench.sh SIMULATOR 13,60            # clocks for the pictures at 13 and 60 seconds
+    tools/bench/bench.sh SIMULATOR 13 -DHIRES=1     # at 1280x720
+    tools/bench/bench.sh SIMULATOR 13,44 -DCHECK    # the AMMX loops against those in C: c0000000 = no difference
+    PROFILE=1 tools/bench/bench.sh SIMULATOR 13     # where the clocks go
+
+The head of `bench.sh` tells how to build the simulator.

@@ -47,7 +47,7 @@ static V3 rib_at(float u, float i)
 static float ink(float x) { return exp_(-x); }
 
 enum { SW = MAXW / 4, SH = MAXH / 4 };
-static u16 small[2][(SH + 1) * (SW + 1)];                       /* for the smear: the picture drawn at 320 x 180, for both sizes */
+static u16 small[2][(SH + 1) * (SW + 8)] __attribute__((aligned(16))); /* for the smear: the picture drawn at 320 x 180, for both sizes */
 static void small_row(int y, const u32 *l)
 {
 	u32 *p = (u32 *)(small[0] + y * SW);
@@ -62,7 +62,7 @@ static void smear(float t, Row *row)
 	enum { w = SW, h = SH };
 	static s16 light[2][LH][LW];
 	static int slope[LH + 1][LW + 1][2];
-	static u32 line[MAXW / 2];
+	u32 *const line = draw_line;
 	const u16 *in = small[0];
 	u16 *out = small[1];
 	const float turned = C(ex_angle), amount = C(ex_blur) * 1.73f / (3 * 63 * 16 * 16) * 65536 / 8;

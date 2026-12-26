@@ -1,5 +1,8 @@
 #include "draw.h"
 #include "ammx.h"
+#ifdef BENCH
+void stamp(void);
+#endif
 
 /* A record is an edge, or a disc (col & DISC). It hangs in the list of the band where it starts, and moves on to the
    next band with what is left of it. */
@@ -19,6 +22,7 @@ long tally[6];
 #define COUNT(i)
 #endif
 static Rec *rec;
+u32 *draw_line;                         /* a line of the picture, on a multiple of 16: Amiga static data are not */
 static Px *band;                        /* a band's lines of sums, all zero between uses */
 static u8 dirty[BAND][STRIDE / 8 + 3] __attribute__((aligned(4)));  /* a byte for each 8 pixels: something was added there */
 static u16 head[MAXH / 4 + 1];
@@ -29,7 +33,8 @@ void draw_init(void *mem, int big)
 {
 	draw_size(big ? MAXW : MAXW / 2, big ? MAXH : MAXH / 2);
 	rec = mem;
-	band = (Px *)(rec + MAXREC);
+	draw_line = (u32 *)(rec + MAXREC);
+	band = (Px *)(draw_line + MAXW / 2 + 4);
 	nrec = 1;
 }
 void colour(int n, int a, int r, int g, int b)
@@ -49,10 +54,22 @@ INLINE Rec *new_rec(int y0)
 	head[y0 >> bs + 4] = nrec++;
 	return r;
 }
+/* What an edge does left of the screen is the same for all of the line, so it costs nothing a row: its colour from
+   y0 to y1 as differences from line to line */
+static Px left[MAXH + 2];
+static void left_of(int y0, int y1, int col)
+{
+	const Px *c = pal + col;
+	int i;
+	for (i = 0; i < 4; i++) {
+		left[y0 >> 4].c[i] += c->c[i] * (16 - (y0 & 15)); left[(y0 >> 4) + 1].c[i] += c->c[i] * (y0 & 15);
+		left[y1 >> 4].c[i] -= c->c[i] * (16 - (y1 & 15)); left[(y1 >> 4) + 1].c[i] -= c->c[i] * (y1 & 15);
+	}
+}
 INLINE void edge(float ax, float ay, float bx, float by, int col)
 {
-	float s, x;
-	int y0, y1;
+	float s, x, end;
+	int y0, y1, cut;
 	Rec *r;
 	if (ay > by) { float t = ax; ax = bx; bx = t; t = ay; ay = by; by = t; col ^= 1; }
 	if (by <= 0 || ay >= H) return;
@@ -61,7 +78,25 @@ INLINE void edge(float ax, float ay, float bx, float by, int col)
 	if (y0 >= y1) return;
 	s = (bx - ax) / (by - ay);
 	x = ax + s * (y0 * (1 / 16.f) - ay);
-	if (x >= W && x + s * ((y1 - y0) * (1 / 16.f)) >= W) return;    /* right of the screen: nothing to see */
+	end = x + s * ((y1 - y0) * (1 / 16.f));
+	if (x >= W && end >= W) return;         /* right of the screen: nothing to see */
+	/* whole lines left or right of it, at the start and at the end: cut = where the edge comes in or goes out */
+	if (x <= 0 || x >= W) {
+		cut = x <= 0 && end <= 0 ? y1 : (int)minf(y1, y0 + ((x <= 0 ? 0 : W) - x) / s * 16) & ~15;
+		if (cut > y0) {
+			if (x <= 0) left_of(y0, cut, col);
+			if (cut >= y1) return;
+			y0 = cut; x = ax + s * (y0 * (1 / 16.f) - ay);
+		}
+	}
+	if (end <= 0 || end >= W) {
+		cut = (int)(y1 + ((end <= 0 ? 0 : W) - end) / s * 16) + 16 & ~15;
+		if (cut < y1) {
+			if (end <= 0) left_of(cut, y1, col);
+			if (cut <= y0) return;
+			y1 = cut;
+		}
+	}
 	if (!(r = new_rec(y0))) return;
 	r->x = (int)(clampf(x, -2e5f, 2e5f) * (1 << FX));
 	r->dx = (int)(clampf(s, -1e5f, 1e5f) * (1 << FX));
@@ -243,14 +278,24 @@ static void one_line(int y, int mode, const Px *bg, u32 *out)
 
 void draw_all(int mode, const Px *bg, Row *row)
 {
-	static u32 line[MAXW / 2 + 4] __attribute__((aligned(16)));
-	int b, y;
+	u32 *const line = draw_line;
+	static Px sum;                          /* at the left end of the line */
+	int b, y, i;
+#ifdef BENCH
+	stamp();                                /* tools/bench: the shapes are ready */
+#endif
+	sum = *bg;
 	if (!circle[0]) for (b = 0; b < 257; b++) circle[b] = 32768 * sqrt_(1 - minf(b + .5f, 256) / 256.f) + .5f;
 	for (b = 0; b < H >> bs; b++) {
 		one_band(b);
 		head[b] = 0;
-		for (y = b << bs; y < b + 1 << bs; y++) { one_line(y, mode, bg, line); row(y, line); }
+		for (y = b << bs; y < b + 1 << bs; y++) {
+			for (i = 0; i < 4; i++) sum.c[i] += left[y].c[i];
+			left[y].l[0] = left[y].l[1] = 0;
+			one_line(y, mode, &sum, line); row(y, line);
+		}
 	}
+	left[H].l[0] = left[H].l[1] = 0; left[H + 1] = left[H];
 	nrec = 1;
 }
 

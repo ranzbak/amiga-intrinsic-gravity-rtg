@@ -17,6 +17,7 @@
 #include <proto/timer.h>
 #include "draw.h"
 #include "show.h"
+#include "copy.h"
 #include "player.h"
 #include "has_ammx.h"
 
@@ -193,6 +194,7 @@ static void fps_set(int n)                      /* in tenths */
 }
 
 static UBYTE *to; static long tobpr; static int pc;
+static u32 *was[3], *to_was;                    /* copy.h: what each screen shows */
 static int timed; static ULONG copying;         /* STATS: E clock ticks spent on the way to the screen */
 static void row_rtg(int y, const u32 *s)        /* a line to the card; pc: its 16 bit pixels are little endian */
 {
@@ -201,9 +203,12 @@ static void row_rtg(int y, const u32 *s)        /* a line to the card; pc: its 1
 	const ULONG t0 = timed ? eclock() : 0;
 	int n, i;
 	if (pc) for (n = W / 2; n; n--) { ULONG v = *s++; __asm__("rol%.w #8,%0\n swap %0\n rol%.w #8,%0\n swap %0" : "+d"(v)); *d++ = v; }
-	else for (n = W / 8; n; n--) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = s[3]; d += 4; s += 4; }
-	if (fps_on && (unsigned)line < 7) for (d -= 17 * wide, n = 15; n >= 0; n--)
-		for (i = 0; i < wide; i++) *d++ = fps_bits[line] >> n & 1 ? ~0UL : 0;
+	else to_card((u32 *)d, s, to_was + y * (W / 8), W / 8);
+	if (fps_on && (unsigned)line < 7) {
+		d = (ULONG *)(to + y * tobpr) + W / 2 - 17 * wide;
+		for (n = 15; n >= 0; n--) for (i = 0; i < wide; i++) *d++ = fps_bits[line] >> n & 1 ? ~0UL : 0;
+		for (i = W / 8 - 5 * wide; i < W / 8; i++) to_was[y * (W / 8) + i] = MIXED;
+	}
 	if (timed) copying += eclock() - t0;
 }
 
@@ -234,6 +239,11 @@ static __attribute__((noinline)) const char *run(int hires, int stats, long from
 	CopyMem((APTR)module, chipmod, smp);
 	if (!mod_init(chipmod, smp)) return "Bad module.";
 	if (!show_init(big, hires)) return "Not enough memory.";
+	for (b = 0; b < 3; b++) {
+		if (!(was[b] = big(W * H / 8 * 4L))) return "Not enough memory.";
+		for (i = 0; i < W * H / 8; i++) was[b][i] = MIXED;
+	}
+	b = 0;
 	blank = AllocVec(12, MEMF_CHIP | MEMF_CLEAR);
 
 	high = hires ? 720 : 480;
@@ -300,7 +310,7 @@ static __attribute__((noinline)) const char *run(int hires, int stats, long from
 		}
 		b = b == 2 ? 0 : b + 1;
 		if (!(lock = p96LockBitMap(sb[b]->sb_BitMap, &ri))) { WaitTOF(); continue; }
-		to = ri.Memory + (high - H) / 2 * (long)ri.BytesPerRow; tobpr = ri.BytesPerRow;
+		to = ri.Memory + (high - H) / 2 * (long)ri.BytesPerRow; tobpr = ri.BytesPerRow; to_was = was[b];
 		if (!playing) show_card(0, 1, row_rtg);
 		else if (t < SHOW_END) show_frame(t, row_rtg);
 		else show_card(1, minf(1, minf(t - SHOW_END, SHOW_LEN + 3 - t)), row_rtg);

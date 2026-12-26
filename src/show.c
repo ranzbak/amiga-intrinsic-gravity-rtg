@@ -1,5 +1,5 @@
 /* The scenes of Intrinsic Gravity (Still, 2014: pixtur, hoffman), after the original's own project files: the names
-   and numbers are theirs, see doc/design.md. Units are the original's; the camera looks along z, y is up. */
+   and numbers are theirs, see docs/design.md. Units are the original's; the camera looks along z, y is up. */
 #include "draw.h"
 #include "show.h"
 #include "data.h"
@@ -99,22 +99,32 @@ static void shape(const View *v, const s16 *q, float s, int col)
    the same span of time, each with a part of the light: moment k has colour WHITE + k */
 enum { MOMENTS = 9, WHITE = 1, BLACK = WHITE + NEG, FREE = WHITE + MOMENTS, FIELD, HIDE, OVER, ALPHA, DIM, RAY, RGB };
 static float when[MOMENTS];
-static int moments(float t, float half, float pixels)           /* pixels: how far things move from -half to half */
+static void copies(float *at_, int slot, int n, float t, float half)    /* n moments, and their colours: they add up to one */
 {
-	int i, n = pixels < 1.5f ? 1 : pixels > 2 * MOMENTS ? MOMENTS : 1 + (int)(pixels / 2), was = 0;
+	int i, was = 0;
 	float sum = 0, a = 0;
-	n |= 1; if (n > MOMENTS) n = MOMENTS;
 	for (i = 0; i < n; i++) sum += 1 - .8f * fabs_((2 * i + 1 - n) / (float)n);
 	for (i = 0; i < n; i++) {
 		int v;
 		a += 1 - .8f * fabs_((2 * i + 1 - n) / (float)n);
 		v = round_(256 * a / sum);
-		when[i] = t + half * ((2 * i + 1 - n) / (float)n);
-		colour(WHITE + i, v - was, v - was, v - was, v - was);       /* GREY and XOR look at r, but the AMMX loops do all four alike */
+		at_[i] = t + half * ((2 * i + 1 - n) / (float)n);
+		colour(slot + i, v - was, v - was, v - was, v - was);   /* GREY and XOR look at r, but the AMMX loops do all four alike */
 		was = v;
 	}
+}
+INLINE int enough(float pixels) { return pixels < 1.5f ? 1 : pixels > 2 * MOMENTS ? MOMENTS : 1 + (int)(pixels / 2) | 1; }     /* 1, 3 .. 9 */
+static int moments(float t, float half, float pixels)           /* pixels: how far things move from -half to half */
+{
+	const int n = enough(pixels);
+	copies(when, WHITE, n, t, half);
 	return n;
 }
+/* where thousands of things move, each by its own way: sets of 1, 3 .. 9 moments; set s, of 2s + 1, starts at s * s */
+enum { SETS = MOMENTS / 2 + 1, FINE = 64 - SETS * SETS };       /* their colours: the last ones, over some of RGB + i, which scenes set anew */
+static float when_of[SETS * SETS];
+static void sets(float t, float half) { int s; for (s = 0; s < SETS; s++) copies(when_of + s * s, FINE + s * s, 2 * s + 1, t, half); }
+
 static void show(int mode, float r, float g, float b, Row *row)
 {
 	Px bg;
@@ -196,7 +206,7 @@ static void solid(s16 *near, s16 *val, int w, int h, const Corner *a, const Corn
 		s16 *n = near + y * w + x, *o = val + y * w + x;
 		if (x >= x1) continue;
 		z = (a->z + (x + .5f - a->x) * zx + (fy - a->y) * zy) * 65536; v = (a->v + (x + .5f - a->x) * vx + (fy - a->y) * vy) * 65536;
-		for (x = x1 - x; x; x--, n++, o++, z += dz, v += dv) if (z >> 16 > *n) { *n = z >> 16; *o = v >> 16; }
+		for (x = x1 - x; x; x--, n++, o++, z = (u32)z + dz, v = (u32)v + dv) if (z >> 16 > *n) { *n = z >> 16; *o = v >> 16; }
 	}
 }
 enum { MW = MAXW / 2, MH = MAXH / 2 };
@@ -324,24 +334,27 @@ static void scene_dots(float t, Row *row)                       /* 26.67 - 31.62
 	const float s = 2 * C(rd_s), d = C(rd_d), ga = C(rd_ga), gb = C(rd_gb), radius = C(rd_blob), feather = C(rd_feather), big = C(ht_s0x);
 	int i, c, r;
 	if (big > 0) torus_map(t);
-	for (i = 0; i < n; i++) {
-		const View v = first_cam(when[i]);
-		if (s > 0) {
-			const Range g = range(&v, 100, 100, 1, 1, 1);
-			const float k = size(&v);
-			for (r = g.r0; r <= g.r1; r++) for (c = g.c0; c <= g.c1; c++) {
-				const float x = c - 49.5f, y = r - 49.5f, q = sqrt_(x * x + y * y) * .02f;
-				float m = .2941f * blob(x * .01f, y * .01f, radius, feather), a = 0;
-				V2 p;
-				if (q < ga) a = q / ga; else if (q < ga + gb) a = 1 - (q - ga) / gb;
-				m = 1 - d * m * (1 - a);
-				if (m <= 0) continue;
-				p = at(&v, x + .25f, y + .25f);
-				disc(p.x, p.y, s * m * k, BLACK + i);
+	if (s > 0) {
+		const View a_ = first_cam(when[0]), z_ = first_cam(when[n - 1]);
+		const Range g = range(&a_, 100, 100, 1, 1, 1), h = range(&z_, 100, 100, 1, 1, 1);
+		View v[SETS * SETS];
+		sets(t, .035f);
+		for (i = 0; i < SETS * SETS; i++) v[i] = first_cam(when_of[i]);
+		for (r = g.r0 < h.r0 ? g.r0 : h.r0; r <= g.r1 || r <= h.r1; r++) for (c = g.c0 < h.c0 ? g.c0 : h.c0; c <= g.c1 || c <= h.c1; c++) {
+			const float x = c - 49.5f, y = r - 49.5f, q = sqrt_(x * x + y * y) * .02f;
+			float m = .2941f * blob(x * .01f, y * .01f, radius, feather), a = 0;
+			V2 p, o;
+			if (q < ga) a = q / ga; else if (q < ga + gb) a = 1 - (q - ga) / gb;
+			m = 1 - d * m * (1 - a);
+			if (m <= 0) continue;
+			p = at(&a_, x + .25f, y + .25f); o = at(&z_, x + .25f, y + .25f);
+			{
+				const int e = n > 1 ? enough((fabs_(p.x - o.x) + fabs_(p.y - o.y)) * 1.1f) : 1, first = (e >> 1) * (e >> 1);
+				for (i = first; i < first + e; i++) { p = at(v + i, x + .25f, y + .25f); disc(p.x, p.y, s * m * size(v + i), NEG + FINE + i); }
 			}
 		}
-		if (big > 0) halftone(&v, big, BLACK + i);
 	}
+	if (big > 0) for (i = 0; i < n; i++) { const View v = first_cam(when[i]); halftone(&v, big, BLACK + i); }
 	show(GREY, 1, 1, 1, row);
 }
 
@@ -560,7 +573,7 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 {
 	enum { MAJ = 72, MIN = 36 };
 	static Corner g[2][MIN + 1];
-	static u32 line[MAXW / 2];
+	u32 *const line = draw_line;
 	static s16 rows[4][MAXW + 2];                           /* the distances of a line, the one above and below: in the big picture between the map's */
 	const float zcam = C(zt_z), mix = C(zt_mix), major = .02f + 1.31f * mix, minor = 1.614f - 1.07f * mix, off = C(zt_off), tri = 1.0f * C(zt_tri);
 	M34 m = euler(C(zt_rx), C(zt_ry), 0);
@@ -623,8 +636,10 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 	float x = sin_(3 * step + spin * RAD), y = cos_(3 * step + spin * RAD);
 	int i, k;
 	V2 p[3];
-	View v[MOMENTS];
-	for (i = 0; i < n; i++) v[i] = view(-cv(&sf_z, when[i]), 0, 0, .32f);
+	const float zoom = maxf(za / zb, zb / za) - 1;
+	View v[SETS * SETS];
+	sets(t, half);
+	for (i = 0; i < SETS * SETS; i++) v[i] = view(-cv(&sf_z, when_of[i]), 0, 0, .32f);
 	for (k = 3; k < 10003; k++) {
 		const float r = 1.477f * sqrt_((float)k), px = x * r, py = y * r, nx = x * cs + y * sn;
 		y = y * cs - x * sn; x = nx;
@@ -640,13 +655,14 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 			{
 				const float ux = -(d * y + c * x), uy = c * y - d * x;  /* its first corner; the others a third of a turn on */
 				const float wx = .8660254f * uy, wy = -.8660254f * ux;
-				for (i = 0; i < n; i++) {
+				const int e = enough((fabs_(px) + fabs_(py)) * zoom * size(v)), first = (e >> 1) * (e >> 1);
+				for (i = first; i < first + e; i++) {
 					const V2 o = at(v + i, px, py);
 					const float q = v[i].xx;
 					p[0].x = o.x + ux * q; p[0].y = o.y - uy * q;
 					p[1].x = o.x + (wx - .5f * ux) * q; p[1].y = o.y - (wy - .5f * uy) * q;
 					p[2].x = o.x - (wx + .5f * ux) * q; p[2].y = o.y + (wy + .5f * uy) * q;
-					poly(p, 3, BLACK + i);
+					poly(p, 3, NEG + FINE + i);
 				}
 			}
 		}
