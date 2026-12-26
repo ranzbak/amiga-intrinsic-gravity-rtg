@@ -1,0 +1,661 @@
+/* The scenes of Intrinsic Gravity (Still, 2014: pixtur, hoffman), after the original's own project files: the names
+   and numbers are theirs, see doc/design.md. Units are the original's; the camera looks along z, y is up. */
+#include "draw.h"
+#include "show.h"
+#include "data.h"
+
+/* ------------------------------------------------------------------------- tools */
+static float cv(const Curve *c, float t)
+{
+	const Key *k = c->k, *e = k + c->n - 1;
+	float d, u, m0, m1;
+	if (t <= k->u) return c->slope ? k->v + (t - k->u) * k->out : k->v;
+	if (t >= e->u) return c->slope ? e->v + (t - e->u) * e->in : e->v;
+	while (t >= k[1].u) k++;
+	d = k[1].u - k->u; u = (t - k->u) / d;
+	if (k->type == 0) return k->v;
+	if (k->type == 1) return k->v + (k[1].v - k->v) * u;
+	m0 = d * k->out; m1 = d * k[1].in;
+	return k->v + u * (m0 + u * (3 * (k[1].v - k->v) - 2 * m0 - m1 + u * (2 * (k->v - k[1].v) + m0 + m1)));
+}
+#define C(name) cv(&name, t)
+#define RAD (PI / 180)
+#define COT 2.41421356f                         /* a field of view of 45 degrees */
+
+typedef struct { float ox, oy, xx, xy, yx, yy; } View;          /* a plane on the screen: x = ox + X xx + Y yx ... */
+static View view(float dist, float roll, float cx, float cy)    /* the plane at this distance; the camera over cx, cy */
+{
+	const float k = H / 2 * COT / dist, c = k * cos_(roll * RAD), s = k * sin_(roll * RAD);
+	View v = { 0, 0, c, s, s, -c };
+	v.ox = W / 2 - cx * v.xx - cy * v.yx; v.oy = H / 2 - cx * v.xy - cy * v.yy;
+	return v;
+}
+static View turn(const View *v, float x, float y, float sx, float sy, float deg)  /* scaled, turned, then moved to x, y */
+{
+	const float c = cos_(deg * RAD), s = sin_(deg * RAD);
+	View o;
+	o.ox = v->ox + x * v->xx + y * v->yx; o.oy = v->oy + x * v->xy + y * v->yy;
+	o.xx = sx * (c * v->xx + s * v->yx); o.xy = sx * (c * v->xy + s * v->yy);
+	o.yx = sy * (-s * v->xx + c * v->yx); o.yy = sy * (-s * v->xy + c * v->yy);
+	return o;
+}
+INLINE V2 at(const View *v, float x, float y)
+{
+	V2 p = { v->ox + x * v->xx + y * v->yx, v->oy + x * v->xy + y * v->yy };
+	return p;
+}
+INLINE float size(const View *v) { return sqrt_(fabs_(v->xx * v->yy - v->xy * v->yx)); }
+
+static void convex(V2 *p, int n, int col)       /* adds, whichever way round */
+{
+	int i, j;
+	if ((p[1].x - p[0].x) * (p[2].y - p[0].y) < (p[1].y - p[0].y) * (p[2].x - p[0].x))
+		for (i = 0, j = n - 1; i < j; i++, j--) { V2 t = p[i]; p[i] = p[j]; p[j] = t; }
+	poly(p, n, col);
+}
+static void box(const View *v, float w, float h, int col)       /* round the middle */
+{
+	V2 p[4] = { at(v, -w / 2, h / 2), at(v, w / 2, h / 2), at(v, w / 2, -h / 2), at(v, -w / 2, -h / 2) };
+	convex(p, 4, col);
+}
+static void ngon(const View *v, int n, float r, int col)        /* the first corner up: the original's flat torus */
+{
+	V2 p[96];
+	int i;
+	for (i = 0; i < n; i++) p[i] = at(v, r * sin_(i * 2 * PI / n), r * cos_(i * 2 * PI / n));
+	convex(p, n, col);
+}
+static void round_disc(const View *v, float r, int col) { disc(v->ox, v->oy, r * size(v), col); }
+/* a part of a ring, from a to b of a turn, clockwise from the top */
+static void arc(const View *v, float r0, float r1, float a, float b, int col)
+{
+	V2 p[4];
+	int i, n = 1 + (int)(fabs_(b - a) * 96);
+	for (i = 0; i < n; i++) {
+		const float f = (a + (b - a) * i / n) * 2 * PI, g = (a + (b - a) * (i + 1) / n) * 2 * PI;
+		p[0] = at(v, r0 * sin_(f), r0 * cos_(f)); p[1] = at(v, r1 * sin_(f), r1 * cos_(f));
+		p[2] = at(v, r1 * sin_(g), r1 * cos_(g)); p[3] = at(v, r0 * sin_(g), r0 * cos_(g));
+		convex(p, 4, col);
+	}
+}
+/* outlines from src/data.h; their numbers times s are the view's units */
+static float shape_width(const s16 *q)
+{
+	int n, m = 0;
+	while ((n = *q++)) for (; n; n--, q += 2) if (q[0] > m) m = q[0];
+	return m;
+}
+static void shape(const View *v, const s16 *q, float s, int col)
+{
+	static V2 p[256];
+	int n, i;
+	while ((n = *q++)) {
+		for (i = 0; i < n; i++, q += 2) p[i] = at(v, q[0] * s, q[1] * s);
+		poly(p, n, col);
+	}
+}
+
+/* moments of a frame: the original blurs what the camera's movement moves. Here the picture is drawn n times over
+   the same span of time, each with a part of the light: moment k has colour WHITE + k (red word only) */
+enum { MOMENTS = 9, WHITE = 1, BLACK = WHITE + NEG, FREE = WHITE + MOMENTS, FIELD, HIDE, OVER, ALPHA, DIM, RAY, RGB };
+static float when[MOMENTS];
+static int moments(float t, float half, float pixels)           /* pixels: how far things move from -half to half */
+{
+	int i, n = pixels < 1.5f ? 1 : pixels > 2 * MOMENTS ? MOMENTS : 1 + (int)(pixels / 2), was = 0;
+	float sum = 0, a = 0;
+	n |= 1; if (n > MOMENTS) n = MOMENTS;
+	for (i = 0; i < n; i++) sum += 1 - .8f * fabs_((2 * i + 1 - n) / (float)n);
+	for (i = 0; i < n; i++) {
+		int v;
+		a += 1 - .8f * fabs_((2 * i + 1 - n) / (float)n);
+		v = round_(256 * a / sum);
+		when[i] = t + half * ((2 * i + 1 - n) / (float)n);
+		colour(WHITE + i, 0, v - was, 0, 0);
+		was = v;
+	}
+	return n;
+}
+static void show(int mode, float r, float g, float b, Row *row)
+{
+	Px bg;
+	bg.c[0] = 0; bg.c[1] = 4096 * r; bg.c[2] = 4096 * g; bg.c[3] = 4096 * b;
+	draw_all(mode, &bg, row);
+}
+/* the cells of a grid that the screen shows: columns and rows about X, Y, within r */
+typedef struct { int c0, c1, r0, r1; } Range;
+static Range range(const View *v, float cols, float rows, float sx, float sy, float margin)
+{
+	const float d = v->xx * v->yy - v->xy * v->yx, mx = W / 2 - v->ox, my = H / 2 - v->oy;
+	const float X = (mx * v->yy - my * v->yx) / d, Y = (my * v->xx - mx * v->xy) / d, k = 1 / (d < 0 ? -d : d);
+	const float hx = (W / 2 * fabs_(v->yy) + H / 2 * fabs_(v->yx)) * k + margin, hy = (W / 2 * fabs_(v->xy) + H / 2 * fabs_(v->xx)) * k + margin;
+	Range o;
+	o.c0 = maxf(0, (X - hx) / sx + cols / 2 - .5f); o.c1 = minf((int)cols - 1, (X + hx) / sx + cols / 2 + .5f);
+	o.r0 = maxf(0, (Y - hy) / sy + rows / 2 - .5f); o.r1 = minf((int)rows - 1, (Y + hy) / sy + rows / 2 + .5f);
+	return o;
+}
+/* the image op "Blob": 0 inside, 1 outside; x, y: from the image's middle, y down */
+static float blob(float x, float y, float radius, float feather)
+{
+	float d = clampf((sqrt_(x * x + y * y) - radius + feather / 2) / feather, 0, 1);
+	return d * d * d * (d * (d * 6 - 15) + 10);
+}
+static u32 seed;
+static float rnd(void) { seed = seed * 1103515245 + 12345; return (seed >> 8 & 0xffff) * (1 / 65536.f); }
+
+/* ------------------------------------------------------------------- solids */
+typedef struct { float x, y, z; } V3;
+typedef struct { V3 x, y, z, o; } M34;                          /* where the axes and the origin go */
+INLINE V3 mul(const M34 *m, float x, float y, float z)
+{
+	V3 r = { m->o.x + x * m->x.x + y * m->y.x + z * m->z.x, m->o.y + x * m->x.y + y * m->y.y + z * m->z.y, m->o.z + x * m->x.z + y * m->y.z + z * m->z.z };
+	return r;
+}
+static M34 euler(float rx, float ry, float rz)                  /* about z, then x, then y */
+{
+	const float sx = sin_(rx * RAD), cx = cos_(rx * RAD), sy = sin_(ry * RAD), cy = cos_(ry * RAD), sz = sin_(rz * RAD), cz = cos_(rz * RAD);
+	M34 m = { { cz * cy + sz * sx * sy, sz * cx, -cz * sy + sz * sx * cy }, { -sz * cy + cz * sx * sy, cz * cx, sz * sy + cz * sx * cy },
+		  { cx * sy, -sx, cx * cy }, { 0, 0, 0 } };
+	return m;
+}
+static M34 look(V3 e, V3 a)                                     /* the camera at e that looks at a */
+{
+	V3 z = { a.x - e.x, a.y - e.y, a.z - e.z }, x, y;
+	float l = 1 / sqrt_(z.x * z.x + z.y * z.y + z.z * z.z);
+	M34 m;
+	z.x *= l; z.y *= l; z.z *= l;
+	l = 1 / sqrt_(z.z * z.z + z.x * z.x);
+	x.x = z.z * l; x.y = 0; x.z = -z.x * l;
+	y.x = z.y * x.z; y.y = z.z * x.x - z.x * x.z; y.z = -z.y * x.x;
+	m.x.x = x.x; m.x.y = y.x; m.x.z = z.x; m.y.x = x.y; m.y.y = y.y; m.y.z = z.y; m.z.x = x.z; m.z.y = y.z; m.z.z = z.z;
+	m.o.x = -(e.x * x.x + e.z * x.z); m.o.y = -(e.x * y.x + e.y * y.y + e.z * y.z); m.o.z = -(e.x * z.x + e.y * z.y + e.z * z.z);
+	return m;
+}
+typedef struct { float x, y, z, v; } Corner;
+/* a triangle into two maps of w x h: near (1/z, the nearest wins) and val */
+static void solid(s16 *near, s16 *val, int w, int h, const Corner *a, const Corner *b, const Corner *c)
+{
+	const Corner *t;
+	float d, zx, zy, vx, vy, dab, dac, dbc;
+	int y, y1;
+	if (a->y > b->y) { t = a; a = b; b = t; }
+	if (b->y > c->y) { t = b; b = c; c = t; }
+	if (a->y > b->y) { t = a; a = b; b = t; }
+	d = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
+	if (fabs_(d) < 1e-3f) return;
+	d = 1 / d;
+	zx = ((b->z - a->z) * (c->y - a->y) - (c->z - a->z) * (b->y - a->y)) * d; zy = ((c->z - a->z) * (b->x - a->x) - (b->z - a->z) * (c->x - a->x)) * d;
+	vx = ((b->v - a->v) * (c->y - a->y) - (c->v - a->v) * (b->y - a->y)) * d; vy = ((c->v - a->v) * (b->x - a->x) - (b->v - a->v) * (c->x - a->x)) * d;
+	dac = (c->x - a->x) / (c->y - a->y);
+	dab = b->y > a->y ? (b->x - a->x) / (b->y - a->y) : 0; dbc = c->y > b->y ? (c->x - b->x) / (c->y - b->y) : 0;
+	y = a->y < 0 ? 0 : (int)(a->y + .5f); y1 = c->y > h ? h : (int)(c->y + .5f);
+	for (; y < y1; y++) {
+		const float fy = y + .5f, p = a->x + (fy - a->y) * dac, q = fy < b->y ? a->x + (fy - a->y) * dab : b->x + (fy - b->y) * dbc;
+		const float l = p < q ? p : q, r = p < q ? q : p;
+		int x = l < 0 ? 0 : (int)(l + .5f), x1 = r > w ? w : (int)(r + .5f), z, v, dz = zx * 65536, dv = vx * 65536;
+		s16 *n = near + y * w + x, *o = val + y * w + x;
+		if (x >= x1) continue;
+		z = (a->z + (x + .5f - a->x) * zx + (fy - a->y) * zy) * 65536; v = (a->v + (x + .5f - a->x) * vx + (fy - a->y) * vy) * 65536;
+		for (x = x1 - x; x; x--, n++, o++, z += dz, v += dv) if (z >> 16 > *n) { *n = z >> 16; *o = v >> 16; }
+	}
+}
+static s16 *near, *val;                                         /* W x H each */
+static void clear(s16 *p, int n) { u32 *q = (u32 *)p; for (n /= 8; n; n--) { *q++ = 0; *q++ = 0; *q++ = 0; *q++ = 0; } }
+
+/* the grey picture that the halftone shows: a lit torus, seen from its own camera */
+enum { MAP = 128 };
+static void torus_map(float t)
+{
+	static Corner g[2][29];
+	static const V3 lamp[2] = { { -5, 13.7f, -9.7f }, { 26.5f, -41.2f, 25.3f } };
+	const V3 eye = { 0, 0, -10.12f }, to = { -10.85f, -3.526f, 81.59f };
+	M34 m = euler(C(ht_rx), C(ht_ry), C(ht_rz)), cam = look(eye, to);
+	int i, j, k;
+	m.o.x = -1.44f; m.o.y = -.46f;
+	clear(near, MAP * MAP); clear(val, MAP * MAP);
+	for (i = 0; i <= 36; i++) {
+		const float a = i * (2 * PI / 36), sa = sin_(a), ca = cos_(a);
+		Corner *q = g[i & 1], *o = g[~i & 1];
+		for (j = 0; j <= 16; j++) {
+			const float b = j * (2 * PI / 16), sb = sin_(b), cb = cos_(b);
+			const V3 p = mul(&m, sa * (2 + sb), ca * (2 + sb), cb), s = mul(&cam, p.x, p.y, p.z);
+			V3 n = mul(&m, sa * sb, ca * sb, cb);
+			float l = 0, f = MAP / 2 * COT / s.z;
+			n.x -= m.o.x; n.y -= m.o.y;
+			for (k = 0; k < 2; k++) {
+				const V3 d = { lamp[k].x - p.x, lamp[k].y - p.y, lamp[k].z - p.z };
+				l += maxf(0, (d.x * n.x + d.y * n.y + d.z * n.z) / sqrt_(d.x * d.x + d.y * d.y + d.z * d.z));
+			}
+			q[j].x = MAP / 2 + s.x * f; q[j].y = MAP / 2 - s.y * f; q[j].z = 1e5f / s.z; q[j].v = 1 + 4096 * minf(l, 1.f);
+			if (i && j) { solid(near, val, MAP, MAP, q + j, q + j - 1, o + j); solid(near, val, MAP, MAP, o + j - 1, q + j - 1, o + j); }
+		}
+	}
+}
+/* the big halftone: dots of 9.5 or more, less where the torus is light */
+static void halftone(const View *v, float sx, int col)
+{
+	const float cols = 170.9f, rows = 99, k = size(v), margin = 2 * sx + 1;
+	const Range g = range(v, cols, rows, 20.15f, 34.83f, margin);
+	int c, r;
+	for (r = g.r0; r <= g.r1; r++) for (c = g.c0 + ((g.c0 ^ r) & 1); c <= g.c1; c += 2) {
+		const float x = (c - cols / 2 + .5f) * 20.15f, y = (r - rows / 2 + .5f) * 34.83f;
+		const float mx = MAP / 2 - .5f + x * (MAP / (170.9f * 20.15f)), my = MAP / 2 - .5f - y * (MAP / (99 * 34.83f));
+		const int ix = mx, iy = my;
+		float s = 0;
+		if (mx > 0 && my > 0 && ix < MAP - 1 && iy < MAP - 1) {
+			const s16 *q = val + iy * MAP + ix;
+			const float fx = mx - ix, fy = my - iy;
+			s = ((q[0] * (1 - fx) + q[1] * fx) * (1 - fy) + (q[MAP] * (1 - fx) + q[MAP + 1] * fx) * fy) * (1 / 4096.f);
+		}
+		s = 2 * sx * (1 - s);
+		if (s > 0) { const V2 p = at(v, x, y); disc(p.x, p.y, s * k, col); }
+	}
+}
+
+/* ------------------------------------------------------- 0:00 squares, words, pacmen, dots */
+static View first_cam(float t) { return view(-C(in_z), C(in_roll), C(in_x), C(in_y)); }
+static int cam_moments(float t, float half)
+{
+	const View a = first_cam(t - half), b = first_cam(t + half);
+	const V2 p = at(&a, 0, 0), q = at(&b, 0, 0);
+	const float dx = q.x - p.x, dy = q.y - p.y, s = size(&b) / size(&a), r = 367;
+	float d = maxf(fabs_(dx), fabs_(dy)) + r * maxf(s - 1, 1 / s - 1);
+	const float turned = (a.xx * b.xy - a.xy * b.xx) / (size(&a) * size(&b));
+	return moments(t, half, d + r * fabs_(turned));
+}
+static void squares(const View *v, float cols, float rows, float space, float w, float h, float up, float deg, int col)
+{
+	const Range g = range(v, cols, rows, space, space, maxf(w, h) + up);
+	int c, r;
+	if (w <= 0 || h <= 0) return;
+	for (r = g.r0; r <= g.r1; r++) for (c = g.c0 + ((g.c0 ^ r) & 1); c <= g.c1; c += 2) {
+		const View o = turn(v, (c - cols / 2 + .5f) * space, (r - rows / 2 + .5f) * space + up, 1, 1, deg);
+		box(&o, w, h, col);
+	}
+}
+static void word(const s16 *q, float x, float y, float z, float light)
+{
+	View v = view(2.415f + z, 0, 0, 0);
+	if (light <= 0) return;
+	colour(FREE, 0, 256 * light, 0, 0);
+	v = turn(&v, x, y, 1, 1, 0);
+	shape(&v, q, .01f / 200, FREE);
+}
+static void scene_squares(float t, Row *row)                    /* 0 - 26.67 */
+{
+	const int n = cam_moments(t, .035f);
+	int i, c, r;
+	for (i = 0; i < n; i++) {
+		View v = first_cam(when[i]);
+		if (t < 21.88235f) squares(&v, 100, C(in_rows), C(in_space), C(in_sx), C(in_sy), 0, 0, WHITE + i);
+		else {
+			const float s = C(sq_s), big = C(sq_big), arc_ = C(pac_arc) / 360, w = C(sq_w);
+			if (t < 24.3f) squares(&v, 100, 100, 1, s, s, 0, C(sq_rot), WHITE + i);
+			if (w > 0) box(&v, w, w, WHITE + i);
+			box(&v, big, big, WHITE + i);
+			if (arc_ > 0) for (r = 0; r < 20; r++) for (c = 0; c < 20; c++) {
+				const float x = c - 9.25f, y = r - 9.25f, rad = .4124f * C(pac_s);
+				const V2 m = at(&v, x, y);
+				const float edge = rad * size(&v);
+				if (m.x < -edge || m.y < -edge || m.x > W + edge || m.y > H + edge) continue;
+				if (arc_ >= 1) disc(m.x, m.y, edge, BLACK + i);
+				else {
+					V2 p[34];
+					const int k = 2 + (int)(30 * arc_);
+					const float a0 = (45 + 90 * ("\1\0\1\0\0\1\3\2"[(c * 7 + r * 13 + c * r * 5) & 7]) - C(pac_rot)) * RAD + PI / 2;
+					int j;
+					p[0] = m;
+					for (j = 0; j < k; j++) { const float a = a0 + arc_ * 2 * PI * j / (k - 1); p[j + 1] = at(&v, x + rad * sin_(a), y + rad * cos_(a)); }
+					poly(p, k + 1, BLACK + i);
+				}
+			}
+		}
+	}
+	if (t < 11) {
+		word(s_hoffman, -.344f, .041f - .048f, .18f, C(txt_a)); word(s_pixtur, .063f, .041f, .18f, C(txt_b));
+		word(s_still, -.185f, -.09f, 0, C(txt_c)); word(s_title, .061f, -.094f, .01f, C(txt_d));
+	}
+	show(XOR, 0, 0, 0, row);
+}
+static void scene_dots(float t, Row *row)                       /* 26.67 - 31.62: dots, and what they are part of */
+{
+	const int n = cam_moments(t, .035f);
+	const float s = 2 * C(rd_s), d = C(rd_d), ga = C(rd_ga), gb = C(rd_gb), radius = C(rd_blob), feather = C(rd_feather), big = C(ht_s0x);
+	int i, c, r;
+	if (big > 0) torus_map(t);
+	for (i = 0; i < n; i++) {
+		const View v = first_cam(when[i]);
+		if (s > 0) {
+			const Range g = range(&v, 100, 100, 1, 1, 1);
+			const float k = size(&v);
+			for (r = g.r0; r <= g.r1; r++) for (c = g.c0; c <= g.c1; c++) {
+				const float x = c - 49.5f, y = r - 49.5f, q = sqrt_(x * x + y * y) * .02f;
+				float m = .2941f * blob(x * .01f, y * .01f, radius, feather), a = 0;
+				V2 p;
+				if (q < ga) a = q / ga; else if (q < ga + gb) a = 1 - (q - ga) / gb;
+				m = 1 - d * m * (1 - a);
+				if (m <= 0) continue;
+				p = at(&v, x + .25f, y + .25f);
+				disc(p.x, p.y, s * m * k, BLACK + i);
+			}
+		}
+		if (big > 0) halftone(&v, big, BLACK + i);
+	}
+	show(GREY, 1, 1, 1, row);
+}
+
+/* ------------------------------------------------------------------ 0:31 lace, cubes, triangles */
+static void scene_lace(float t, Row *row)                       /* 31.62 - 39.26 */
+{
+	const View v = view(-C(iso_z), 120, 0, 0);
+	const float s = C(iso_s) + C(iso_beat), wipe = C(iso_wipe);
+	torus_map(t);
+	colour(WHITE, 0, 256, 0, 0); colour(HIDE, 0, 0, 256, 0);
+	halftone(&v, s, WHITE);
+	if (wipe > 0) box(&v, 440.6f * 4.19f, 288.9f * wipe, HIDE);
+	show(wipe > 0 ? MASKED : XOR, 1, 0, 0, row);
+}
+
+/* ------------------------------------------------------------- 0:45 the eye and the triangles */
+static void layers(void)
+{
+	colour(ALPHA, 256, 0, 0, 0); colour(FIELD, 0, 256, 0, 0); colour(HIDE, 0, 0, 256, 0); colour(OVER, 0, 0, 0, 256);
+	colour(RAY, 0, 128, 0, 0); colour(DIM, 0, 0, 0, 100);
+}
+static View eye_view(float s, float y)                          /* its field of view is 58 degrees */
+{
+	const View v = view(18.62f * .55430905f / .41421356f, 0, 0, 0);
+	return turn(&v, 0, y, s, s, 0);
+}
+static void eye_shapes(float t)  /* the scene TriangleCircle */
+{
+	const float s = C(tc_s), grow = C(tc_grow), hole = C(tc_hole), ring = C(tc_ring);
+	View b, v, w;
+	int i;
+	if (s <= 0) return;
+	b = eye_view(s, C(tc_y));
+	v = turn(&b, 0, 0, grow, grow, C(tc_spin));
+	if (grow > .001f) {
+		for (i = 0; i < 40; i++) {
+			V2 p[4];
+			const float px = .55f / size(&v);               /* a wire frame: lines of a pixel */
+			w = turn(&v, 0, 0, 1, 1, 9 * i);
+			p[0] = at(&w, -px, 2.565f); p[1] = at(&w, -px, 14.515f); p[2] = at(&w, px, 14.515f); p[3] = at(&w, px, 2.565f);
+			convex(p, 4, RAY);
+			w = turn(&v, 0, 0, 1, 1, 9 * i + 4.5f);
+			p[0] = at(&w, -px, 5.08f); p[1] = at(&w, -px, 28.7f); p[2] = at(&w, px, 28.7f); p[3] = at(&w, px, 5.08f);
+			convex(p, 4, RAY);
+		}
+	}
+	if (hole > 0) ngon(&b, 3, 2 * hole, HIDE);
+	if (ring > 0) {
+		const float turn_ = C(tc_trispin), round = C(tc_kreis);
+		v = turn(&b, 0, 0, ring, ring, 0);
+		if (round > 0) arc(&v, 1.6f, 1.62f, 0, round, OVER);
+		v = turn(&b, 0, 0, ring, ring, turn_);
+		ngon(&v, 3, 1.263f + 2 * .2331f, HIDE); ngon(&v, 3, 1.263f, HIDE + NEG);
+		ngon(&v, 3, 1.153f + 2 * .2331f, OVER); ngon(&v, 3, 1.153f, OVER + NEG);
+	}
+	if (t > 49 && t < 50.8f) {                              /* white closes in, but for a triangle */
+		const float z = C(tc_close);
+		v = turn(&b, 0, 0, z, z, -120);
+		ngon(&v, 3, 254, OVER); ngon(&v, 3, 43.42f, OVER + NEG);
+	}
+}
+static void scene_cubes(float t, Row *row)                      /* 39.26 - 48.71, with the eye from 45.18 */
+{
+	const float dist = -C(cu_z), py = C(cu_y), dark = C(tri_bg), big = C(tri_s), dots = C(node_s), cx = C(cube_sx), cy = C(cube_sy);
+	const View v = view(dist, 0, 0, py);
+	const float k = size(&v), tx = C(tri_sx), ty = C(tri_sy), centre = C(tri_cx);
+	Range g;
+	const int eye = t >= 45.17648f;
+	int c, r, i;
+	layers();
+	if (eye) {
+		if (big * dist / (dist - .6f) < 1.08f) {        /* one triangle is left; the black one before it grows: white on white is black */
+			const View o = view(dist - .6f, 0, 0, py);
+			ngon(&v, 3, 2.168f, ALPHA);
+			if (big > 0) ngon(&o, 3, 2 * big, ALPHA);
+		}
+	} else if (dark > 0) {                               /* white triangles; a soft wave turns and flattens them */
+		g = range(&v, 27, 12.35f, 1.049f * .581f, 1.061f, 1);
+		for (r = g.r0; r <= g.r1; r++) for (c = g.c0; c <= g.c1; c++) {
+			const int odd = (c + r) & 1;
+			const float x = (c - 13) * 1.049f * .581f, y = (r - 5.675f) * 1.061f + (odd ? .331f * 1.061f : 0);
+			const float u = x / (27 * 1.049f), w = -y / (12.35f * 1.061f);
+			float m = 1 - blob((u - .5f * centre) / 2.152f, w / 1.5f, .39f, 1), sx, sy, turned;
+			View o;
+			if (r > 4 && c - 13 <= 7 - r && 13 - c <= 7 - r) m = 0;     /* a big triangle stays */
+			sx = tx * (1 - m); sy = ty * (1 - 2.18f * m); turned = 67 * m;
+			if (sx <= 0 || sy <= 0) continue;
+			o = turn(&v, x, y, 1, 1, turned + (odd ? 60 : 0));
+			o.xx *= sx; o.xy *= sx; o.yx *= sy; o.yy *= sy;
+			ngon(&o, 3, 2, FIELD);
+		}
+	}
+	if (dots > 0) {
+		g = range(&v, 21, 13.01f, .6075f, 1.062f, .2f);
+		for (r = g.r0; r <= g.r1; r++) for (c = g.c0 + ((g.c0 ^ r) & 1); c <= g.c1; c += 2) {
+			const V2 p = at(&v, (c - 10) * .6075f, (r - 6.005f) * 1.062f);
+			disc(p.x, p.y, .1177f * dots * k, FIELD + NEG);
+		}
+	}
+	if (cx > 0 && cy > 0) {                                 /* cubes, drawn as dots: one of them, and again in each cell */
+		static struct { float x, y, r; } dot[1250];
+		const M34 a = euler(0, C(cube_ry), 0), b = euler(C(cube_rx), 0, 0);
+		const float s = 2 * C(cube_dot), lamp = C(cube_light);
+		V3 f[3];
+		float shade[3];
+		int n = 0, j;
+		for (j = 0; j < 3; j++) {                       /* the sides that face the camera */
+			const V3 q = j == 0 ? a.x : j == 1 ? a.y : a.z;
+			float l = lamp * (j == 0 ? .826f : j == 1 ? .547f : .128f);    /* the lamp turns with the cube */
+			f[j] = mul(&b, q.x, q.y, q.z);
+			if (f[j].z > 0) { f[j].x = -f[j].x; f[j].y = -f[j].y; f[j].z = -f[j].z; l = -l; }
+			shade[j] = .7176f * clampf(l, 0, 1);
+		}
+		for (r = 0; r < 50; r++) for (c = r & 1; c < 50; c += 2) {
+			const float x = (c - 24.5f) * 3.486f, y = (r - 24.5f) * 1.779f;
+			const float px = x * (1.492f * 1.78f / 87.15f), py_ = y * (1.492f / 44.475f);
+			for (j = 0; j < 3; j++) {
+				const V3 *q = f + j, *u = f + (j + 1) % 3, *w = f + (j + 2) % 3;
+				float z, e;
+				if (q->z > -1e-3f) continue;
+				z = (.5f - px * q->x - py_ * q->y) / q->z;
+				if (fabs_(px * u->x + py_ * u->y + z * u->z) > .5f || fabs_(px * w->x + py_ * w->y + z * w->z) > .5f) continue;
+				e = s * (1 - 1.093f * shade[j]);
+				if (e > 0) { dot[n].x = x * (cx / 56.28f); dot[n].y = y * (cy / 56.28f); dot[n].r = e * (.5f * (cx + cy) / 56.28f); n++; }
+				break;
+			}
+		}
+		g = range(&v, 21.02f, 13.06f, .6025f, 1.045f, .6f);
+		for (r = g.r0; r <= g.r1; r++) for (c = g.c0 + ((g.c0 ^ r) & 1); c <= g.c1; c += 2) {
+			const V2 p = at(&v, (c - 10.01f) * .6025f, (r - 6.03f) * 1.045f);
+			for (i = 0; i < n; i++) disc(p.x + dot[i].x * k, p.y - dot[i].y * k, dot[i].r * k, FIELD + NEG);
+		}
+	}
+	if (C(star_s) > 0) {
+		const float l = .265f * C(star_s), zz = C(star_z);
+		seed = 12;
+		for (i = 0; i < 560; i++) {
+			const float x = 20 * rnd() - 10, y = 20 * rnd() - 10 - py, z = 20 * rnd() - 10 + zz + dist;
+			const float a = H / 2 * COT / maxf(z - l, .3f), b = H / 2 * COT / maxf(z + l, .3f);
+			const float ax = W / 2 + x * a, ay = H / 2 - y * a, bx = W / 2 + x * b, by = H / 2 - y * b;
+			const float dx = bx - ax, dy = by - ay, len = sqrt_(dx * dx + dy * dy), h = maxf(.45f, .008f * C(star_s) * a);
+			V2 p[4];
+			if (z < .5f || len < .3f || ax < -99 || ax > W + 99 || ay < -99 || ay > H + 99) continue;
+			p[0].x = ax - dy / len * h; p[0].y = ay + dx / len * h; p[1].x = ax + dy / len * h; p[1].y = ay - dx / len * h;
+			p[2].x = bx + dy / len * h; p[2].y = by - dx / len * h; p[3].x = bx - dy / len * h; p[3].y = by + dx / len * h;
+			convex(p, 4, i % 8 ? DIM : OVER);
+		}
+	}
+	if (eye) eye_shapes(t);
+	show(LAYERS, 1 - dark, 0, 0, row);
+}
+static void scene_eye(float t, Row *row)                        /* 48.71 - 50.82 */
+{
+	layers();
+	eye_shapes(t);
+	show(LAYERS, 0, 0, 0, row);
+}
+static void scene_triangles(float t, Row *row)                  /* 50.82 - 67.76 */
+{
+	const float half = .0138f, a = t - half, b = t + half;
+	const float za = -cv(&rt_z, a), zb = -cv(&rt_z, b);
+	const int n = moments(t, half, 367 * (maxf(za / zb, zb / za) - 1 + RAD * fabs_(cv(&rt_roll, b) - cv(&rt_roll, a))));
+	const int sides = C(rt_tess), eye = t < 52.43319f;
+	const View e = eye_view(C(tc_s) * C(tc_close), C(tc_y));
+	const float inside = 43.42f * size(&e), s = C(rt_scale), deg = C(rt_rot), y = C(rt_y);
+	Px bg = { { 4096, 0, 0, 0 } };
+	int i, k;
+	for (i = 0; i < n; i++) {
+		View v = view(-cv(&rt_z, when[i]), cv(&rt_roll, when[i]), 0, 0);
+		v = turn(&v, 0, y, 1, 1, 0);
+		for (k = 0; k < 25 && size(&v) > .1f; k++) {
+			if (eye && 2 * size(&v) < inside) { if (~k & 1) ngon(&e, 3, 43.42f, WHITE); break; }     /* black there, under the eye */
+			ngon(&v, sides, 2, WHITE + i); v = turn(&v, 0, 0, s, s, deg);
+		}
+	}
+	if (eye) {
+		colour(WHITE, 256, 0, 0, 0);                    /* n is 1 here: the camera stands almost still */
+		layers();
+		eye_shapes(t);
+		draw_all(LAYERS, &bg, row);
+	} else show(XOR, 1, 0, 0, row);
+}
+
+/* ------------------------------------------------------------------ 1:07 rings, torus, sunflower */
+static void scene_rings(float t, Row *row)                      /* 67.76 - 89.65 */
+{
+	const float amp = C(wr_amp), phase = C(wr_phase), a = C(wr_ba), b = C(wr_bb), rot = C(wr_rot);
+	View v = view(-C(wr_z), 0, 0, 0);
+	int i;
+	colour(WHITE, 0, 256, 0, 0);
+	v = turn(&v, 0, 0, 1, 1, rot);
+	for (i = 0; i <= 24; i++) {
+		const float x = cv(&wr_cb, i) * (1 - b) + cv(&wr_cc, i) * b, s = cv(&wr_ca, i) * (1 - a) + x * a;
+		const View o = turn(&v, sin_((i + phase) * (PI / 20)) * amp, 0, s, s, 0);
+		round_disc(&o, 1.98f, WHITE);
+	}
+	show(XOR, 1, 0, 0, row);
+}
+
+static void scene_torus(float t, Row *row)                      /* 89.65 - 106.46: stripes by the distance from the camera */
+{
+	enum { MAJ = 72, MIN = 36 };
+	static Corner g[2][MIN + 1];
+	static u32 line[W / 2];
+	const float zcam = C(zt_z), mix = C(zt_mix), major = .02f + 1.31f * mix, minor = 1.614f - 1.07f * mix, off = C(zt_off), tri = 1.0f * C(zt_tri);
+	M34 m = euler(C(zt_rx), C(zt_ry), 0);
+	const float scale = 4096;                               /* val: the distance in 1/4096 */
+	int i, j, y, x;
+	m.o.z = major + minor - zcam;
+	clear(near, W * H); clear(val, W * H);
+	for (i = 0; i <= MAJ; i++) {
+		const float a = i * (2 * PI / MAJ), sa = sin_(a), ca = cos_(a);
+		Corner *q = g[i & 1], *o = g[~i & 1];
+		for (j = 0; j <= MIN; j++) {
+			const float b = j * (2 * PI / MIN), sb = sin_(b), cb = cos_(b);
+			const V3 p = mul(&m, sa * (major + minor * sb), ca * (major + minor * sb), minor * cb);
+			const float z = maxf(p.z, .15f), f = H / 2 * COT / z;
+			q[j].x = W / 2 + p.x * f; q[j].y = H / 2 - p.y * f; q[j].z = 4000 / z; q[j].v = 1 + scale * minf(p.z, 7.9f);
+			if (i && j) {
+				if (minf(minf(q[j].z, q[j - 1].z), minf(o[j].z, o[j - 1].z)) > 4000 / .16f) continue;
+				solid(near, val, W, H, q + j, q + j - 1, o + j); solid(near, val, W, H, o + j - 1, q + j - 1, o + j);
+			}
+		}
+	}
+	for (y = 0; y < H; y++) {
+		const s16 *p = val + y * W, *up = y ? p - W : p, *down = y < H - 1 ? p + W : p;
+		const int wide = .2042f * scale, o = (int)(off * scale) + wide * 64;
+		for (x = 0; x < W; x++) {
+			int v = 255, c = p[x];
+			if (c) {
+				const int l = x ? p[x - 1] : c, r = x < W - 1 ? p[x + 1] : c, u = up[x], d = down[x];
+				int dx = l && r ? (r > l ? r - l : l - r) : 0, dy = u && d ? (d > u ? d - u : u - d) : 0, q;
+				const int e = !l + !r + !u + !d;
+				if (dx > wide) dx = wide; if (dy > wide) dy = wide;
+				dx = (dx + dy) / 2 + 1;         /* how far the distance changes over the pixel */
+				q = (c + o) % wide;             /* white in the first half */
+				q = q < wide / 2 ? (q < wide / 4 ? q : wide / 2 - q) : (q < wide * 3 / 4 ? wide / 2 - q : q - wide);
+				v = 128 + q * 256 / dx;
+				v = v < 0 ? 0 : v > 255 ? 255 : v;
+				if (dx > wide / 2) { const int a = 256 * wide / (4 * dx); v = 128 + ((v - 128) * (a > 256 ? 256 : a) >> 8); }
+				if (e) v += (255 - v) * e / 4;
+			}
+			v = (v & 0xf8) << 8 | (v & 0xfc) << 3 | v >> 3;
+			line[x >> 1] = x & 1 ? line[x >> 1] | v : (u32)v << 16;
+		}
+		if (tri > 0) {                                  /* the triangle behind, where nothing hides it */
+			const float k = H / 2 * COT / (20.02f - zcam), top = H / 2 - 2 * tri * k, h = 3 * tri * k, in = y + .5f - top;
+			if (in > 0 && in < h) {
+				const float half = in * .57735f;
+				for (x = W / 2 - half + .5f; x < (int)(W / 2 + half + .5f); x++) if (!p[x]) line[x >> 1] &= x & 1 ? 0xffff0000 : 0xffff;
+			}
+		}
+		row(y, line);
+	}
+}
+
+static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.2 */
+{
+	const float half = .0271f, za = -cv(&sf_z, t - half), zb = -cv(&sf_z, t + half);
+	const int n = moments(t, half, 367 * (maxf(za / zb, zb / za) - 1));
+	const float s0 = C(sf_s) * .962f, rot = C(sf_rot), off = C(sf_off), spin = C(sf_spin), tri = C(sf_tri);
+	const float step = 137.5096f - 21 * 2 * PI + off / 100, cs = cos_(step), sn = sin_(step);
+	float x = sin_(3 * step + spin * RAD), y = cos_(3 * step + spin * RAD);
+	int i, k;
+	V2 p[3];
+	View v[MOMENTS];
+	for (i = 0; i < n; i++) v[i] = view(-cv(&sf_z, when[i]), 0, 0, .32f);
+	for (k = 3; k < 10003; k++) {
+		const float r = 1.477f * sqrt_((float)k), px = x * r, py = y * r, nx = x * cs + y * sn;
+		y = y * cs - x * sn; x = nx;
+		{
+			const float u = px * (1 / 147.7f), w = py * (1 / 209.4f);       /* the map's place, its y down */
+			float m, s, a, c, d;
+			if (fabs_(px) * size(v) > W / 2 + 30 || fabs_(py) * size(v) > H / 2 + 60) continue;
+			m = 1 - blob((u - .09f) * 1.7778f / 5.7f, (w - .52f) / .2f, 2.75f, 12.94f) + 1 - blob(u * 1.7778f, w, .002f, .18f);
+			s = s0 * maxf(0, 1 - 1.261f * m);
+			if (s < .01f) continue;
+			a = (rot - 249.7f * m) * RAD;
+			c = cos_(a) * s; d = sin_(a) * s;       /* turned by a, then by where it stands: x, y are its sine and cosine */
+			{
+				const float ux = -(d * y + c * x), uy = c * y - d * x;  /* its first corner; the others a third of a turn on */
+				const float wx = .8660254f * uy, wy = -.8660254f * ux;
+				for (i = 0; i < n; i++) {
+					const V2 o = at(v + i, px, py);
+					const float q = v[i].xx;
+					p[0].x = o.x + ux * q; p[0].y = o.y - uy * q;
+					p[1].x = o.x + (wx - .5f * ux) * q; p[1].y = o.y - (wy - .5f * uy) * q;
+					p[2].x = o.x - (wx + .5f * ux) * q; p[2].y = o.y + (wy + .5f * uy) * q;
+					poly(p, 3, BLACK + i);
+				}
+			}
+		}
+	}
+	if (tri > 0) for (i = 0; i < n; i++) { const View o = view(-cv(&sf_z, when[i]), 0, 0, 0); ngon(&o, 3, 2 * tri, BLACK + i); }
+	show(GREY, 1, 1, 1, row);
+}
+#include "colours.h"
+
+int show_init(void *(*big)(unsigned long))
+{
+	void *m = big(DRAW_MEM);
+	near = big(W * H * 2L); val = big(W * H * 2L);
+	if (!m || !near || !val) return 0;
+	draw_init(m);
+	return 1;
+}
+void show_frame(float t, Row *row)
+{
+	if (t < 26.66577f) scene_squares(t, row);
+	else if (t < 31.61888f) scene_dots(t, row);
+	else if (t < 39.26f) scene_lace(t, row);
+	else if (t < 48.70588f) scene_cubes(t, row);
+	else if (t < 50.82353f) scene_eye(t, row);
+	else if (t < 67.76471f) scene_triangles(t, row);
+	else if (t < 89.64706f) scene_rings(t, row);
+	else if (t < 106.46f) scene_torus(t, row);
+	else if (t < 135.2f) scene_sunflower(t, row);
+	else show_colours(t, row);
+}

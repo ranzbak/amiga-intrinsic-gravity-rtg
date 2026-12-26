@@ -1,0 +1,283 @@
+/* The colour scenes, 135.2 s to the end; part of show.c */
+
+/* curve[] from tone(x), 0..1, where x = 4096 / full of the sum is 1 */
+static void tones(float full, float (*tone)(float), float key)
+{
+	static float was = -1;
+	static float (*last)(float);
+	int i;
+	if (key == was && tone == last) return;
+	was = key; last = tone;
+	for (i = 0; i < 1024; i++) {
+		const float v = clampf(tone(i * full * (1 / 128.f)), 0, 1);
+		const int r = v * 31 * 16, g = v * 63 * 16;
+		curve[0][0][i] = r + 4 >> 4 << 11; curve[1][0][i] = r + 11 >> 4 << 11;
+		curve[0][1][i] = g + 4 >> 4 << 5; curve[1][1][i] = g + 11 >> 4 << 5;
+		curve[0][2][i] = r + 4 >> 4; curve[1][2][i] = r + 11 >> 4;
+	}
+}
+static void hsb(float hue, float sat, float bri, float keep, float *c)  /* keep: 1 = the colour, 0 = its grey */
+{
+	float grey_;
+	int i;
+	hue /= 60;
+	for (i = 0; i < 3; i++) {
+		float h = hue + (i == 0 ? 0 : i == 1 ? 4 : 2);  /* 0 at the channel's own hue */
+		h -= 6 * (int)(h / 6);
+		c[i] = bri * (1 - sat + sat * clampf((h > 3 ? h - 3 : 3 - h) - 1, 0, 1));
+	}
+	grey_ = .22f * c[0] + .707f * c[1] + .071f * c[2];
+	for (i = 0; i < 3; i++) c[i] = grey_ + keep * (c[i] - grey_);
+}
+
+/* ------------------------------------------------------------------ 2:15 seven ribbons, inks on paper */
+static float step3(float a, float b, float x) { x = clampf((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }
+static float within(float u, float a, float b, float soft) { return step3(a, a + soft, u) * (1 - step3(b, b + soft, u)); }
+static struct { V3 pa, aa, fa, pb, ab, fb; float sin0, spa, spb; } rib;
+static V3 rib_at(float u, float i)
+{
+	const float s = within(u, rib.sin0, 819, 72.1f), a = i * rib.spa, b = i * rib.spb;
+	V3 p;
+	p.x = s * (sin_(u * rib.pa.x + rib.fa.x + a) * rib.aa.x + sin_(u * rib.pb.x + rib.fb.x + b) * rib.ab.x);
+	p.y = s * (sin_(u * rib.pa.y + rib.fa.y + a) * rib.aa.y + sin_(u * rib.pb.y + rib.fb.y + b) * rib.ab.y);
+	p.z = s * (sin_(u * rib.pa.z + rib.fa.z + a) * rib.aa.z + sin_(u * rib.pb.z + rib.fb.z + b) * rib.ab.z);
+	p.y += (u + 72.09f) * 2.46f * within(u, -200.6f, -84.51f, 21.94f);
+	return p;
+}
+static float ink(float x) { return exp_(-x); }
+
+static u16 small[2][(H / 2 + 1) * (W / 2 + 1)];                 /* for the smear: the picture at half the size, 5:5:5 with room */
+static void half_row(int y, const u32 *l)
+{
+	u16 *p = small[0] + (y >> 1) * (W / 2);
+	int x;
+	if (y & 1) return;
+	for (x = 0; x < W / 2; x++) p[x] = l[x] >> 16;
+}
+/* each point of the picture is drawn out along the slope of the brightness round it, turned by a growing angle. The
+   slope is that of a small, soft copy (MW x MH), taken a ninth of the picture to each side */
+enum { MW = W / 8, MH = H / 8 };
+static void smear(float t, Row *row)
+{
+	enum { w = W / 2, h = H / 2 };
+	static s16 light[2][MH][MW];
+	static int slope[MH + 1][MW + 1][2];
+	static u32 line[W / 2];
+	const u16 *in = small[0];
+	u16 *out = small[1];
+	const float turned = C(ex_angle), amount = C(ex_blur) * 1.73f / (3 * 63 * 16 * 16) * 65536 / 8;
+	const float cx = cos_(turned) * amount, sx_ = sin_(turned) * amount;
+	int x, y, i, j, k;
+	for (y = 0; y < MH; y++) for (x = 0; x < MW; x++) {
+		const u16 *p = in + y * 4 * w + x * 4;
+		int sum = 0;
+		for (i = 0; i < 4; i++, p += w) for (j = 0; j < 4; j++) sum += (p[j] >> 11) * 2 + (p[j] >> 5 & 63) + (p[j] & 31) * 2;
+		light[0][y][x] = sum;
+	}
+	for (k = 0; k < 2; k++) for (y = 0; y < MH; y++) for (x = 0; x < MW; x++) {      /* soft: across, then down; 16 x in all */
+		const int d = k ? MW : 1, at = k ? y : x, end = k ? MH - 1 : MW - 1;
+		const s16 *p = &light[k][y][x];
+		light[1 - k][y][x] = (at ? p[-d] : p[0]) + 2 * p[0] + (at < end ? p[d] : p[0]) >> (k ? 0 : 2);
+	}
+	for (y = 0; y <= MH; y++) for (x = 0; x <= MW; x++) {
+		#define AT(x, y) light[0][(y) < 0 ? 0 : (y) > MH - 1 ? MH - 1 : (y)][(x) < 0 ? 0 : (x) > MW - 1 ? MW - 1 : (x)]
+		const float dx = 4 * (AT(x + 9, y) - AT(x - 9, y)), dy = 4 * (AT(x, y + 5) - AT(x, y - 5));
+		slope[y][x][0] = (dx * cx + dy * sx_) * w; slope[y][x][1] = (dy * cx - dx * sx_) * h;
+	}
+	for (y = 0; y < h; y++) for (x = 0; x < w; x += 4) {
+		const int (*s)[2] = slope[y >> 2] + (x >> 2), (*n)[2] = slope[(y >> 2) + 1] + (x >> 2), f = y & 3;
+		int sx = s[0][0] + ((n[0][0] - s[0][0]) * f >> 2), sy = s[0][1] + ((n[0][1] - s[0][1]) * f >> 2);
+		const int dx = s[1][0] + ((n[1][0] - s[1][0]) * f >> 2) - sx >> 2, dy = s[1][1] + ((n[1][1] - s[1][1]) * f >> 2) - sy >> 2;
+		u16 *o = out + y * w + x;
+		const u16 *p = in + y * w + x;
+		if (sx < 4096 && sx > -4096 && sy < 4096 && sy > -4096) { ((u32 *)o)[0] = ((const u32 *)p)[0]; ((u32 *)o)[1] = ((const u32 *)p)[1]; continue; }
+		for (i = 0; i < 4; i++, sx += dx, sy += dy) {
+			int px = (x + i << 16) + 32768, py = (y << 16) + 32768;
+			u32 rb = 0, g = 0;
+			if ((i ^ y) & 1) { px -= sx >> 1; py -= sy >> 1; }
+			for (k = 0; k < 8; k++, px -= sx, py -= sy) {
+				int ix = px >> 16, iy = py >> 16;
+				u32 c;
+				ix = ix < 0 ? 0 : ix > w - 1 ? w - 1 : ix; iy = iy < 0 ? 0 : iy > h - 1 ? h - 1 : iy;
+				c = in[iy * w + ix];
+				rb += c & 0xf81f; g += c & 0x7e0;
+			}
+			o[i] = rb >> 3 & 0xf81f | g >> 3 & 0x7e0;
+		}
+	}
+	#define MID(a, b) (((a) & (b)) + ((((a) ^ (b)) & 0xf7def7de) >> 1))
+	for (y = 0; y < H; y++) {                               /* twice the size, smoothly */
+		const u16 *p = out + (y >> 1) * w, *q = y & 1 && y < H - 1 ? p + w : p;
+		u32 a = MID((u32)p[0], (u32)q[0]);
+		for (x = 0; x < w; x++) {
+			const u32 b = x < w - 1 ? MID((u32)p[x + 1], (u32)q[x + 1]) : a;
+			line[x] = a << 16 | MID(a, b);
+			a = b;
+		}
+		row(y, line);
+	}
+}
+static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7 */
+{
+	enum { STEPS = 128 };
+	const float shift = C(ex_shift), wide = C(ex_width), step = C(ex_ribshift), s0 = C(ex_spin0), s1 = C(ex_spin1), phase = C(ex_phase), each = C(ex_ribspin);
+	const float shake = C(ex_shake), lift = 2 * C(ex_lift) - 1, power = .5f / C(ex_gamma), blur = C(ex_blur);
+	V3 eye = { C(ex_px), C(ex_py), C(ex_pz) }, to = { C(ex_tx), C(ex_ty), C(ex_tz) };
+	M34 cam;
+	int i, j, k;
+	eye.x += shake * sin_(t * 71); eye.y += shake * sin_(t * 83 + 1);
+	cam = look(eye, to);
+	rib.pa.x = C(ex_pax); rib.pa.y = C(ex_pay); rib.pa.z = C(ex_paz); rib.aa.x = C(ex_aax); rib.aa.y = C(ex_aay); rib.aa.z = C(ex_aaz);
+	rib.fa.x = C(ex_fax); rib.fa.y = C(ex_fay); rib.fa.z = C(ex_faz); rib.pb.x = C(ex_pbx); rib.pb.y = C(ex_pby); rib.pb.z = C(ex_pbz);
+	rib.ab.x = C(ex_abx); rib.ab.y = C(ex_aby); rib.ab.z = C(ex_abz); rib.fb.x = C(ex_fbx); rib.fb.y = C(ex_fby); rib.fb.z = C(ex_fbz);
+	rib.sin0 = C(ex_sin0); rib.spa = C(ex_spa); rib.spb = C(ex_spb);
+	for (i = -3; i <= 3; i++) {
+		static const float cyan[4][3] = { { 0, 1, 1 }, { 0, 0, 1 }, { 1, 0, 1 }, { 1, 1, 0 } };
+		float d = (.5f + .15f * i) * 3, c[3], ax = 0, ay = 0, bx = 0, by = 0;
+		int seen = 0;
+		k = d; d -= k;
+		for (j = 0; j < 3; j++) {
+			float v = cyan[k][j] + (cyan[k + 1][j] - cyan[k][j]) * d;
+			v = pow_(v + lift * (1 - v), power);
+			c[j] = minf(224, -64 * log_(maxf(v, .03f)));
+		}
+		colour(RGB + 3 + i, 0, round_(c[0]), round_(c[1]), round_(c[2]));
+		for (j = 0; j <= STEPS; j++) {
+			const float u = -44.75f + j * (89.5f / STEPS) + shift + i * step;
+			const V3 p = rib_at(u, i), n = rib_at(u + .01f, i);
+			V3 a = { n.x - p.x, n.y - p.y, n.z - p.z }, o, e, l, r;
+			const float turn_ = ((u + phase) / 17.36f + each * i) * within(u, s0, s1, 123.2f), cs = cos_(turn_), sn = sin_(turn_);
+			float f = 1 / sqrt_(a.x * a.x + a.y * a.y + a.z * a.z + 1e-12f), g;
+			a.x *= f; a.y *= f; a.z *= f; g = 1 / sqrt_(a.x * a.x + a.y * a.y + 1e-12f);
+			o.x = a.y * g; o.y = -a.x * g; o.z = 0;
+			e.x = o.x * cs + (a.y * o.z - a.z * o.y) * sn; e.y = o.y * cs + (a.z * o.x - a.x * o.z) * sn; e.z = o.z * cs + (a.x * o.y - a.y * o.x) * sn;
+			f = .495f * wide;
+			l = mul(&cam, p.x - e.x * f, p.y - e.y * f, p.z - e.z * f); r = mul(&cam, p.x + e.x * f, p.y + e.y * f, p.z + e.z * f);
+			if (l.z > .1f && r.z > .1f) {
+				const float kl = H / 2 * COT / l.z, kr = H / 2 * COT / r.z;
+				const float lx = W / 2 + l.x * kl, ly = H / 2 - l.y * kl, rx = W / 2 + r.x * kr, ry = H / 2 - r.y * kr;
+				if (seen) {
+					V2 q[4] = { { ax, ay }, { bx, by }, { rx, ry }, { lx, ly } };
+					const float cr0 = (bx - ax) * (ry - ay) - (by - ay) * (rx - ax), cr1 = (rx - ax) * (ly - ay) - (ry - ay) * (lx - ax);
+					poly(q, 4, cr0 + cr1 > 0 ? RGB + 3 + i : RGB + 3 + i + NEG);
+				}
+				ax = lx; ay = ly; bx = rx; by = ry; seen = 1;
+			} else seen = 0;
+		}
+	}
+	tones(4, ink, 0);
+	if (fabs_(blur) > .002f) { show(CURVES, 0, 0, 0, half_row); smear(t, row); }
+	else show(CURVES, 0, 0, 0, row);
+}
+
+/* ------------------------------------------------------------------ 2:36 lamps: rings, stripes, the poster */
+static float glow, lifted, level;
+static float graded(float x) { x = x * (1 + glow) * level; return pow_(2 * (x - lifted * (1 - x)), .988f); }
+static float bright(float x) { return 3.5f * x - .221f; }
+
+static void scene_wheel(float t, Row *row)                      /* 156.7 - 175.3 */
+{
+	const int n = cv(&cr_n, t), sides = C(cr_tess);
+	const float major = C(cr_major), minor = C(cr_minor) * .9848f, off = C(cr_off), sat = C(cr_sat), bri = C(cr_bri) / n;
+	View b = view(10, 0, 0, 0);
+	int i;
+	b = turn(&b, 0, 0, 1, 1, C(cr_rot));
+	for (i = 0; i < n; i++) {
+		const float a = i * (2 * PI / n), r0 = major - minor, r1 = major + minor;
+		const View v = turn(&b, sin_(a) * off, cos_(a) * off, 1, 1, 0);
+		float c[3];
+		hsb(i * 360.f / n, sat, bri, .9f, c);
+		colour(RGB + i, 0, c[0] * 1024 + .5f, c[1] * 1024 + .5f, c[2] * 1024 + .5f);
+		if (sides > 32) { round_disc(&v, r1, RGB + i); if (r0 != 0) round_disc(&v, fabs_(r0), RGB + i + (r0 > 0 ? NEG : 0)); }
+		else { ngon(&v, sides, r1, RGB + i); if (fabs_(r0) > .001f) ngon(&v, sides, r0, RGB + i + (r0 > 0 ? NEG : 0)); }
+	}
+	glow = C(cr_glow); lifted = .1216f; level = 1.15f;
+	tones(.25f, graded, glow);
+	show(CURVES, 0, 0, 0, row);
+}
+
+static void scene_stripes(float t, Row *row)                    /* 175.3 - 180.18 */
+{
+	const float sy = C(st_sy), w = 54.9f * C(st_sx), h = 54.9f * sy / 17.01f, lit = 1 - .5f * C(st_cut), spin = C(st_spin), sat = C(st_sat), bri = C(st_bri) / 24;
+	View b = view(-C(st_z), 0, 0, 0);
+	int i, k;
+	b = turn(&b, 0, 0, 1, 1, C(st_rot));
+	if (lit > 0) for (i = 0; i < 24; i++) {
+		const View v = turn(&b, 0, 0, 1, 1, spin * i / 24);
+		float c[3];
+		hsb(i * 15, sat, bri, 1, c);
+		colour(RGB + i, 0, c[0] * 1024 + .5f, c[1] * 1024 + .5f, c[2] * 1024 + .5f);
+		for (k = -8; k <= 8; k++) {
+			const View o = turn(&v, 0, .804f * sy + (k + .5f - lit / 2) * h, 1, 1, 0);
+			box(&o, w, lit * h, RGB + i);
+		}
+	}
+	tones(.25f, bright, 0);
+	show(CURVES, 0, 0, 0, row);
+}
+
+static void line_of(const View *v, const s16 *q, float x, float y, float size_, int col)
+{
+	const View o = turn(v, x, y, 1, 1, 0);
+	shape(&o, q, size_ / 200, col);
+}
+static void scene_poster(float t, Row *row)                     /* 180.18 - 206.5 */
+{
+	const View b = view(4.915f, 0, 0, 0);
+	const float dn = C(nv_n), dv = C(nv_v), y = C(nv_y), spin = C(nv_spin), rot = C(nv_rot), text = C(nv_text);
+	View v;
+	float s, x;
+	int i;
+	colour(WHITE, 256, 0, 0, 0); colour(ALPHA, round_(256 * text), 0, 0, 0);
+	for (i = 0, s = 1, x = 0; i < 11; i++, x = x * 1.08f + dn, s *= 1.08f) {
+		v = turn(&b, .1747f - 2.572f + x + 1.568f * s, 1.578f + .272f - 1.64f * s, s, s, 0);
+		shape(&v, s_bigN, 10 / 30000.f, WHITE);
+	}
+	for (i = 0, s = 1, x = 0; i < 26; i++, x = x * .9643f + dv, s *= .9643f) {
+		v = turn(&b, .1747f - 4.09f + x + 3.035f * s, 1.578f + 2.262f - 3.41f * s, s, s, 0);
+		shape(&v, s_bigV, 10 / 30000.f, WHITE);
+	}
+	v = turn(&b, C(nv_tx), -1.504f, .06667f, .06667f, 70);
+	if (text > 0) {
+		line_of(&v, s_nv, -4.58f, -4.426f, 1.691f, ALPHA); line_of(&v, s_nv15, 22.78f, -4.426f, 1.691f, ALPHA);
+		line_of(&v, s_color, -3.08f, -8.52f, .94f, ALPHA); line_of(&v, s_march, -1.4f, -12.4f, .94f, ALPHA);
+		line_of(&v, s_url, -.2f, -16.2f, .94f, ALPHA);
+	}
+	v = view(10, 0, 0, 0);
+	v = turn(&v, 4.12f, -3.5f, 1, 1, rot);
+	for (i = 0; i < 36; i++) {
+		const View o = turn(&v, 0, 0, 1, 1, spin * i / 36);
+		const float d = 325.1f / 36 * i * RAD;
+		const View p = turn(&o, .38f * sin_(d), .38f * cos_(d) + y, 1, 1, 0);
+		float c[3];
+		hsb(20 * i, 1, .393f / 36, .7f, c);
+		colour(RGB + i, 0, c[0] * 1024 + .5f, c[1] * 1024 + .5f, c[2] * 1024 + .5f);
+		box(&p, 70.6f, 6.8f, RGB + i);
+	}
+	glow = .88f; lifted = .1216f; level = 1.85f;
+	tones(.25f, graded, -1);
+	{ Px bg = { { 4096, 0, 0, 0 } }; draw_all(POSTER, &bg, row); }
+}
+static void show_colours(float t, Row *row)
+{
+	if (t < 156.70588f) scene_ribbons(t, row);
+	else if (t < 175.29412f) scene_wheel(t, row);
+	else if (t < 180.17647f) scene_stripes(t, row);
+	else scene_poster(t, row);
+}
+
+/* who made what: before the start, and at the end, where the original's picture is black */
+static void centred(const View *v, const s16 *q, float y, float size_)
+{
+	line_of(v, q, shape_width(q) * size_ * (-.5f / 200), y, size_, FREE);
+}
+void show_card(int end, float light, Row *row)
+{
+	const View v = view(4, 0, 0, 0);                        /* about 5.9 x 3.3 */
+	colour(FREE, 0, round_(256 * light), 0, 0);
+	centred(&v, s_title, .75f, .2f);
+	centred(&v, s_by, .3f, .085f); centred(&v, s_by1, .1f, .085f); centred(&v, s_by2, -.1f, .085f);
+	centred(&v, s_port, -.62f, .085f); centred(&v, s_port1, -.84f, .06f);
+	if (!end) centred(&v, s_key, -1.4f, .06f);
+	show(GREY, 0, 0, 0, row);
+}
