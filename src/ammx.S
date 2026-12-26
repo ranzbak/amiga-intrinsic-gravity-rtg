@@ -3,6 +3,8 @@
    assembler: + stands for or.) */
 #define E(n) (8+(n))
 #define LOAD   0x01
+#define TRANSHI 0x02                           /* am TRANSHI,a,0,d: words 0 and 1 of a to a+3 in d and d+1 */
+#define TRANSLO 0x03                           /* words 2 and 3 */
 #define STORE  0x04
 #define PACKUSWB 0x06                           /* am PACKUSWB,to,b,d */
 #define PACK3216 0x07
@@ -212,41 +214,11 @@ am_put:
 	rts
 
 /* a finished line: struct { Px *p; u8 *m; u32 *out; const Px *bg; int cells; const u16 *even, *odd; }. The sums from left to right,
-   each 8 pixels that have a mark; their memory is cleared. E0 the sum, E1 zero.
-   how: from E0 to four bytes a, r, g, b of light in words of \d, that are 0 to 255 or beyond */
+   each 8 pixels that have a mark; their memory is cleared. E0 (grey: E15) the sum, E1 zero */
 	.macro	fold s,d                        /* 1 + 1 = 0 */
 	am	PAND,E(2),\s,\d
 	am	PSUBW,\d,E(3),E(15)
 	am	PMINSW,E(15),\d,\d
-	.endm
-	.macro	h_grey d
-	am	PMUL88,E(4),E(0),\d
-	.endm
-	.macro	h_xor d
-	fold	E(0),\d
-	am	PMUL88,E(4),\d,\d
-	.endm
-	.macro	h_masked d                      /* the larger of r, folded, and g */
-	fold	E(0),\d
-	vperm	0x4545,0x4545,E(0),E(0),E(14)
-	vperm	0x2323,0x2323,\d,\d,\d
-	am	PMAXSW,E(14),\d,\d
-	am	PMUL88,E(4),\d,\d
-	.endm
-	.macro	h_layers d                      /* r, 1 at most, less g; b; and a, folded */
-	am	PMINSW,E(5),E(0),E(14)
-	vperm	0x4545,0x4545,E(0),E(0),E(13)
-	vperm	0x2323,0x2323,E(14),E(14),E(14)
-	am	PSUBW,E(13),E(14),E(14)
-	vperm	0x6767,0x6767,E(0),E(0),E(13)
-	am	PMAXSW,E(1),E(14),E(14)
-	am	PADDW,E(13),E(14),E(14)
-	am	PMINSW,E(5),E(14),E(14)
-	am	PMAXSW,E(1),E(14),E(14)
-	fold	E(0),\d
-	vperm	0x0101,0x0101,\d,\d,\d
-	am	PADDW,E(14),\d,\d
-	am	PMUL88,E(4),\d,\d
 	.endm
 	.macro	next                            /* a pixel's sum */
 	amm	PADDW,AI(0),E(0),E(0)
@@ -269,29 +241,77 @@ am_put:
 	amw	4096,E(5)
 	subq.l	#1,%d1
 	.endm
+/* grey, 8 pixels at a time. how: from the sums a, r, g, b of four pixels in E16-E19, and of four more in E20-E23, to light, 4096 = 1,
+   in E17 and E21. two: an instruction for both; a register from E8 on is that of the first, the one 4 further that of the second */
+	.macro	two op,a,b,d
+	am	\op,\a,\b,\d
+	am	\op,\a+4*(\a/16),\b+4*(\b/16),\d+4*(\d/16)
+	.endm
+	.macro	h_grey
+	.endm
+	.macro	h_xor
+	two	PAND,E(2),E(17),E(17)
+	two	PSUBW,E(17),E(3),E(8)
+	two	PMINSW,E(8),E(17),E(17)
+	.endm
+	.macro	h_masked                        /* the larger of r, folded, and g */
+	h_xor
+	two	PMAXSW,E(18),E(17),E(17)
+	.endm
+	.macro	h_layers                        /* r, 1 at most, less g; b; and a, folded */
+	two	PMINSW,E(5),E(17),E(17)
+	two	PAND,E(2),E(16),E(16)
+	two	PSUBW,E(18),E(17),E(17)
+	two	PSUBW,E(16),E(3),E(8)
+	two	PMAXSW,E(1),E(17),E(17)
+	two	PMINSW,E(8),E(16),E(16)
+	two	PADDW,E(19),E(17),E(17)
+	two	PMINSW,E(5),E(17),E(17)
+	two	PMAXSW,E(1),E(17),E(17)
+	two	PADDW,E(16),E(17),E(17)
+	.endm
+	.macro	sum from,to
+	amm	PADDW,AI(0),\from,\to
+	amm	STORE,AP(0),E(1),0
+	.endm
+	.macro	spread b0,b1,d                  /* two bytes of E17 to two pixels */
+	vperm	0x\b0\b0\b0\b0,0x\b1\b1\b1\b1,E(17),E(17),\d
+	.endm
 	.macro	greys how
 	linestart
+	am	POR,E(0),E(0),E(15)
 1:	tst.b	(%a1)+
 	beq	4f
 2:	clr.b	-1(%a1)
-	.rept	2
-	next
-	\how	E(8)
-	next
-	\how	E(9)
-	next
-	\how	E(10)
-	next
-	\how	E(11)
-	am	PACKUSWB,E(8),E(8),E(9)
-	am	PACKUSWB,E(10),E(10),E(11)
-	amm	PACK3216,AP(2),E(8),E(10)
-	.endr
+	sum	E(15),E(8)
+	sum	E(8),E(9)
+	sum	E(9),E(10)
+	sum	E(10),E(11)
+	sum	E(11),E(12)
+	sum	E(12),E(13)
+	sum	E(13),E(14)
+	sum	E(14),E(15)
+	two	TRANSHI,E(8),0,E(16)
+	two	TRANSLO,E(8),0,E(18)
+	\how
+	two	PMUL88,E(4),E(17),E(17)
+	am	PACKUSWB,E(17),E(17),E(21)
+	spread	0,1,E(8)
+	spread	2,3,E(9)
+	spread	4,5,E(10)
+	spread	6,7,E(11)
+	amm	PACK3216,AP(2),E(8),E(9)
+	amm	PACK3216,AP(2),E(10),E(11)
 	dbra	%d1,1b
 	bra	9f
-4:	\how	E(8)                            /* nothing changes: this colour until the next mark */
-	am	PACKUSWB,E(8),E(8),E(8)
-	am	PACK3216,E(8),E(8),E(8)
+4:	vperm	0x0101,0x0101,E(15),E(15),E(16) /* nothing changes: this colour until the next mark */
+	vperm	0x2323,0x2323,E(15),E(15),E(17)
+	vperm	0x4545,0x4545,E(15),E(15),E(18)
+	vperm	0x6767,0x6767,E(15),E(15),E(19)
+	\how
+	am	PMUL88,E(4),E(17),E(17)
+	am	PACKUSWB,E(17),E(17),E(17)
+	am	PACK3216,E(8),E(17),E(17)
 5:	amm	STORE,AP(2),E(8),0
 	lea	64(%a0),%a0
 	amm	STORE,AP(2),E(8),0

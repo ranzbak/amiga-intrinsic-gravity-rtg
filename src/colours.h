@@ -5,15 +5,18 @@ static void tones(float full, float (*tone)(float), float key)
 {
 	static float was = -1;
 	static float (*last)(float);
-	int i;
+	int i, k, a, b = 65536 * clampf(tone(0), 0, 1);
 	if (key == was && tone == last) return;
 	was = key; last = tone;
-	for (i = 0; i < 1024; i++) {
-		const float v = clampf(tone(i * full * (1 / 128.f)), 0, 1);
-		const int r = v * 31 * 16, g = v * 63 * 16;
-		curve[i][0][0] = r + 4 >> 4 << 11; curve[i][1][0] = r + 11 >> 4 << 11;
-		curve[i][0][1] = g + 4 >> 4 << 5; curve[i][1][1] = g + 11 >> 4 << 5;
-		curve[i][0][2] = r + 4 >> 4; curve[i][1][2] = r + 11 >> 4;
+	for (i = 0; i < 1024; i += 4) {         /* each fourth, and straight lines between: a glow changes them every picture */
+		a = b; b = 65536 * clampf(tone((i + 4) * full * (1 / 128.f)), 0, 1);
+		for (k = 0; k < 4; k++) {
+			const int v = a + (b - a) * k / 4, r = v * 31 >> 12, g = v * 63 >> 12;
+			u16 (*const c)[4] = curve[i + k];
+			c[0][0] = r + 4 >> 4 << 11; c[1][0] = r + 11 >> 4 << 11;
+			c[0][1] = g + 4 >> 4 << 5; c[1][1] = g + 11 >> 4 << 5;
+			c[0][2] = r + 4 >> 4; c[1][2] = r + 11 >> 4;
+		}
 	}
 }
 static void hsb(float hue, float sat, float bri, float keep, float *c)  /* keep: 1 = the colour, 0 = its grey */
