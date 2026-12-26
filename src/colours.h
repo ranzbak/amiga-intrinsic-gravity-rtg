@@ -11,9 +11,9 @@ static void tones(float full, float (*tone)(float), float key)
 	for (i = 0; i < 1024; i++) {
 		const float v = clampf(tone(i * full * (1 / 128.f)), 0, 1);
 		const int r = v * 31 * 16, g = v * 63 * 16;
-		curve[0][0][i] = r + 4 >> 4 << 11; curve[1][0][i] = r + 11 >> 4 << 11;
-		curve[0][1][i] = g + 4 >> 4 << 5; curve[1][1][i] = g + 11 >> 4 << 5;
-		curve[0][2][i] = r + 4 >> 4; curve[1][2][i] = r + 11 >> 4;
+		curve[i][0][0] = r + 4 >> 4 << 11; curve[i][1][0] = r + 11 >> 4 << 11;
+		curve[i][0][1] = g + 4 >> 4 << 5; curve[i][1][1] = g + 11 >> 4 << 5;
+		curve[i][0][2] = r + 4 >> 4; curve[i][1][2] = r + 11 >> 4;
 	}
 }
 static void hsb(float hue, float sat, float bri, float keep, float *c)  /* keep: 1 = the colour, 0 = its grey */
@@ -46,41 +46,41 @@ static V3 rib_at(float u, float i)
 }
 static float ink(float x) { return exp_(-x); }
 
-static u16 small[2][(H / 2 + 1) * (W / 2 + 1)];                 /* for the smear: the picture at half the size, 5:5:5 with room */
-static void half_row(int y, const u32 *l)
+enum { SW = MAXW / 4, SH = MAXH / 4 };
+static u16 small[2][(SH + 1) * (SW + 1)];                       /* for the smear: the picture drawn at 320 x 180, for both sizes */
+static void small_row(int y, const u32 *l)
 {
-	u16 *p = small[0] + (y >> 1) * (W / 2);
+	u32 *p = (u32 *)(small[0] + y * SW);
 	int x;
-	if (y & 1) return;
-	for (x = 0; x < W / 2; x++) p[x] = l[x] >> 16;
+	for (x = SW / 2; x; x--) *p++ = *l++;
 }
 /* each point of the picture is drawn out along the slope of the brightness round it, turned by a growing angle. The
-   slope is that of a small, soft copy (MW x MH), taken a ninth of the picture to each side */
-enum { MW = W / 8, MH = H / 8 };
+   slope is that of a small, soft copy (LW x LH), taken a ninth of the picture to each side */
+enum { LW = SW / 4, LH = SH / 4 };
 static void smear(float t, Row *row)
 {
-	enum { w = W / 2, h = H / 2 };
-	static s16 light[2][MH][MW];
-	static int slope[MH + 1][MW + 1][2];
-	static u32 line[W / 2];
+	enum { w = SW, h = SH };
+	static s16 light[2][LH][LW];
+	static int slope[LH + 1][LW + 1][2];
+	static u32 line[MAXW / 2];
 	const u16 *in = small[0];
 	u16 *out = small[1];
 	const float turned = C(ex_angle), amount = C(ex_blur) * 1.73f / (3 * 63 * 16 * 16) * 65536 / 8;
 	const float cx = cos_(turned) * amount, sx_ = sin_(turned) * amount;
 	int x, y, i, j, k;
-	for (y = 0; y < MH; y++) for (x = 0; x < MW; x++) {
+	for (y = 0; y < LH; y++) for (x = 0; x < LW; x++) {
 		const u16 *p = in + y * 4 * w + x * 4;
 		int sum = 0;
 		for (i = 0; i < 4; i++, p += w) for (j = 0; j < 4; j++) sum += (p[j] >> 11) * 2 + (p[j] >> 5 & 63) + (p[j] & 31) * 2;
 		light[0][y][x] = sum;
 	}
-	for (k = 0; k < 2; k++) for (y = 0; y < MH; y++) for (x = 0; x < MW; x++) {      /* soft: across, then down; 16 x in all */
-		const int d = k ? MW : 1, at = k ? y : x, end = k ? MH - 1 : MW - 1;
+	for (k = 0; k < 2; k++) for (y = 0; y < LH; y++) for (x = 0; x < LW; x++) {      /* soft: across, then down; 16 x in all */
+		const int d = k ? LW : 1, at = k ? y : x, end = k ? LH - 1 : LW - 1;
 		const s16 *p = &light[k][y][x];
 		light[1 - k][y][x] = (at ? p[-d] : p[0]) + 2 * p[0] + (at < end ? p[d] : p[0]) >> (k ? 0 : 2);
 	}
-	for (y = 0; y <= MH; y++) for (x = 0; x <= MW; x++) {
-		#define AT(x, y) light[0][(y) < 0 ? 0 : (y) > MH - 1 ? MH - 1 : (y)][(x) < 0 ? 0 : (x) > MW - 1 ? MW - 1 : (x)]
+	for (y = 0; y <= LH; y++) for (x = 0; x <= LW; x++) {
+		#define AT(x, y) light[0][(y) < 0 ? 0 : (y) > LH - 1 ? LH - 1 : (y)][(x) < 0 ? 0 : (x) > LW - 1 ? LW - 1 : (x)]
 		const float dx = 4 * (AT(x + 9, y) - AT(x - 9, y)), dy = 4 * (AT(x, y + 5) - AT(x, y - 5));
 		slope[y][x][0] = (dx * cx + dy * sx_) * w; slope[y][x][1] = (dy * cx - dx * sx_) * h;
 	}
@@ -106,13 +106,18 @@ static void smear(float t, Row *row)
 		}
 	}
 	#define MID(a, b) (((a) & (b)) + ((((a) ^ (b)) & 0xf7def7de) >> 1))
-	for (y = 0; y < H; y++) {                               /* twice the size, smoothly */
-		const u16 *p = out + (y >> 1) * w, *q = y & 1 && y < H - 1 ? p + w : p;
-		u32 a = MID((u32)p[0], (u32)q[0]);
-		for (x = 0; x < w; x++) {
-			const u32 b = x < w - 1 ? MID((u32)p[x + 1], (u32)q[x + 1]) : a;
-			line[x] = a << 16 | MID(a, b);
-			a = b;
+	for (y = 0; y < H; y++) {                               /* as large as the picture, smoothly */
+		const int k = W / SW, f = 4 * (y % k) / k, last = y / k == h - 1;
+		const u16 *p = out + y / k * w, *q = last ? p : p + w;
+		u32 a = 0, b = 0, *d = line;
+		for (x = 0; x <= w; x++, a = b) {
+			if (x < w) {
+				const u32 m = p[x], n = q[x], v = MID(m, n);
+				b = f == 0 ? m : f == 2 ? v : f == 1 ? MID(m, v) : MID(v, n);
+			}
+			if (!x) continue;
+			if (k == 2) *d++ = a << 16 | MID(a, b);
+			else { const u32 v = MID(a, b); d[0] = a << 16 | MID(a, v); d[1] = v << 16 | MID(v, b); d += 2; }
 		}
 		row(y, line);
 	}
@@ -124,7 +129,9 @@ static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7
 	const float shake = C(ex_shake), lift = 2 * C(ex_lift) - 1, power = .5f / C(ex_gamma), blur = C(ex_blur);
 	V3 eye = { C(ex_px), C(ex_py), C(ex_pz) }, to = { C(ex_tx), C(ex_ty), C(ex_tz) };
 	M34 cam;
+	const int smeared = fabs_(blur) > .002f, w = W, h = H;
 	int i, j, k;
+	if (smeared) draw_size(SW, SH);
 	eye.x += shake * sin_(t * 71); eye.y += shake * sin_(t * 83 + 1);
 	cam = look(eye, to);
 	rib.pa.x = C(ex_pax); rib.pa.y = C(ex_pay); rib.pa.z = C(ex_paz); rib.aa.x = C(ex_aax); rib.aa.y = C(ex_aay); rib.aa.z = C(ex_aaz);
@@ -166,8 +173,8 @@ static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7
 		}
 	}
 	tones(4, ink, 0);
-	if (fabs_(blur) > .002f) { show(CURVES, 0, 0, 0, half_row); smear(t, row); }
-	else show(CURVES, 0, 0, 0, row);
+	show(CURVES, 0, 0, 0, smeared ? small_row : row);
+	if (smeared) { draw_size(w, h); smear(t, row); }
 }
 
 /* ------------------------------------------------------------------ 2:36 lamps: rings, stripes, the poster */
@@ -274,10 +281,11 @@ static void centred(const View *v, const s16 *q, float y, float size_)
 void show_card(int end, float light, Row *row)
 {
 	const View v = view(4, 0, 0, 0);                        /* about 5.9 x 3.3 */
-	colour(FREE, 0, round_(256 * light), 0, 0);
-	centred(&v, s_title, .75f, .2f);
-	centred(&v, s_by, .3f, .085f); centred(&v, s_by1, .1f, .085f); centred(&v, s_by2, -.1f, .085f);
-	centred(&v, s_port, -.62f, .085f); centred(&v, s_port1, -.84f, .06f);
+	const int l = round_(256 * light);
+	colour(FREE, l, l, l, l);
+	centred(&v, s_title, .85f, .1f);
+	centred(&v, s_by, .42f, .085f); centred(&v, s_by1, .14f, .085f); centred(&v, s_by2, -.14f, .085f);
+	centred(&v, s_port, -.62f, .085f); centred(&v, s_port1, -.88f, .06f);
 	if (!end) centred(&v, s_key, -1.4f, .06f);
 	show(GREY, 0, 0, 0, row);
 }

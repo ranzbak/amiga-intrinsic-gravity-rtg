@@ -96,7 +96,7 @@ static void shape(const View *v, const s16 *q, float s, int col)
 }
 
 /* moments of a frame: the original blurs what the camera's movement moves. Here the picture is drawn n times over
-   the same span of time, each with a part of the light: moment k has colour WHITE + k (red word only) */
+   the same span of time, each with a part of the light: moment k has colour WHITE + k */
 enum { MOMENTS = 9, WHITE = 1, BLACK = WHITE + NEG, FREE = WHITE + MOMENTS, FIELD, HIDE, OVER, ALPHA, DIM, RAY, RGB };
 static float when[MOMENTS];
 static int moments(float t, float half, float pixels)           /* pixels: how far things move from -half to half */
@@ -110,7 +110,7 @@ static int moments(float t, float half, float pixels)           /* pixels: how f
 		a += 1 - .8f * fabs_((2 * i + 1 - n) / (float)n);
 		v = round_(256 * a / sum);
 		when[i] = t + half * ((2 * i + 1 - n) / (float)n);
-		colour(WHITE + i, 0, v - was, 0, 0);
+		colour(WHITE + i, v - was, v - was, v - was, v - was);       /* GREY and XOR look at r, but the AMMX loops do all four alike */
 		was = v;
 	}
 	return n;
@@ -118,7 +118,8 @@ static int moments(float t, float half, float pixels)           /* pixels: how f
 static void show(int mode, float r, float g, float b, Row *row)
 {
 	Px bg;
-	bg.c[0] = 0; bg.c[1] = 4096 * r; bg.c[2] = 4096 * g; bg.c[3] = 4096 * b;
+	bg.c[1] = 4096 * r; bg.c[2] = 4096 * g; bg.c[3] = 4096 * b;
+	bg.c[0] = mode == GREY || mode == XOR ? bg.c[2] = bg.c[3] = bg.c[1] : 0;
 	draw_all(mode, &bg, row);
 }
 /* the cells of a grid that the screen shows: columns and rows about X, Y, within r */
@@ -198,7 +199,8 @@ static void solid(s16 *near, s16 *val, int w, int h, const Corner *a, const Corn
 		for (x = x1 - x; x; x--, n++, o++, z += dz, v += dv) if (z >> 16 > *n) { *n = z >> 16; *o = v >> 16; }
 	}
 }
-static s16 *near, *val;                                         /* W x H each */
+enum { MW = MAXW / 2, MH = MAXH / 2 };
+static s16 *near, *val;                                         /* MW x MH each */
 static void clear(s16 *p, int n) { u32 *q = (u32 *)p; for (n /= 8; n; n--) { *q++ = 0; *q++ = 0; *q++ = 0; *q++ = 0; } }
 
 /* the grey picture that the halftone shows: a lit torus, seen from its own camera */
@@ -276,7 +278,7 @@ static void word(const s16 *q, float x, float y, float z, float light)
 {
 	View v = view(2.415f + z, 0, 0, 0);
 	if (light <= 0) return;
-	colour(FREE, 0, 256 * light, 0, 0);
+	{ const int l = 256 * light; colour(FREE, l, l, l, l); }
 	v = turn(&v, x, y, 1, 1, 0);
 	shape(&v, q, .01f / 200, FREE);
 }
@@ -352,7 +354,7 @@ static void scene_lace(float t, Row *row)                       /* 31.62 - 39.26
 	colour(WHITE, 0, 256, 0, 0); colour(HIDE, 0, 0, 256, 0);
 	halftone(&v, s, WHITE);
 	if (wipe > 0) box(&v, 440.6f * 4.19f, 288.9f * wipe, HIDE);
-	show(wipe > 0 ? MASKED : XOR, 1, 0, 0, row);
+	show(MASKED, 1, 0, 0, row);
 }
 
 /* ------------------------------------------------------------- 0:45 the eye and the triangles */
@@ -448,10 +450,9 @@ static void scene_cubes(float t, Row *row)                      /* 39.26 - 48.71
 		int n = 0, j;
 		for (j = 0; j < 3; j++) {                       /* the sides that face the camera */
 			const V3 q = j == 0 ? a.x : j == 1 ? a.y : a.z;
-			float l = lamp * (j == 0 ? .826f : j == 1 ? .547f : .128f);    /* the lamp turns with the cube */
 			f[j] = mul(&b, q.x, q.y, q.z);
-			if (f[j].z > 0) { f[j].x = -f[j].x; f[j].y = -f[j].y; f[j].z = -f[j].z; l = -l; }
-			shade[j] = .7176f * clampf(l, 0, 1);
+			if (f[j].z > 0) { f[j].x = -f[j].x; f[j].y = -f[j].y; f[j].z = -f[j].z; }
+			shade[j] = .7176f * clampf(lamp * (-.6f * f[j].x + .5f * f[j].y - .62f * f[j].z), 0, 1);       /* by the video: the project's lamp stands elsewhere */
 		}
 		for (r = 0; r < 50; r++) for (c = r & 1; c < 50; c += 2) {
 			const float x = (c - 24.5f) * 3.486f, y = (r - 24.5f) * 1.779f;
@@ -529,7 +530,7 @@ static void scene_rings(float t, Row *row)                      /* 67.76 - 89.65
 	const float amp = C(wr_amp), phase = C(wr_phase), a = C(wr_ba), b = C(wr_bb), rot = C(wr_rot);
 	View v = view(-C(wr_z), 0, 0, 0);
 	int i;
-	colour(WHITE, 0, 256, 0, 0);
+	colour(WHITE, 256, 256, 256, 256);
 	v = turn(&v, 0, 0, 1, 1, rot);
 	for (i = 0; i <= 24; i++) {
 		const float x = cv(&wr_cb, i) * (1 - b) + cv(&wr_cc, i) * b, s = cv(&wr_ca, i) * (1 - a) + x * a;
@@ -539,33 +540,50 @@ static void scene_rings(float t, Row *row)                      /* 67.76 - 89.65
 	show(XOR, 1, 0, 0, row);
 }
 
+/* a line of the map; in the big picture lines and pixels between those of the map too, but not across an outline */
+static const s16 *depth(int y, s16 (*rows)[MAXW + 2])
+{
+	static int have[4] = { -1, -1, -1, -1 };
+	const s16 *a, *b;
+	s16 *d = rows[y & 3];
+	int x;
+	if (W == MW) return val + y * MW;
+	if (y == 0) have[0] = have[1] = have[2] = have[3] = -1;
+	if (have[y & 3] == y) return d;
+	have[y & 3] = y;
+	a = val + (y >> 1) * MW; b = y & 1 && y < H - 1 ? a + MW : a;
+	#define BETWEEN(p, q) ((p) && (q) ? (p) + (q) >> 1 : 0)
+	for (x = 0; x < MW; x++) { const int m = BETWEEN(a[x], b[x]), n = x < MW - 1 ? BETWEEN(a[x + 1], b[x + 1]) : m; d[2 * x] = m; d[2 * x + 1] = BETWEEN(m, n); }
+	return d;
+}
 static void scene_torus(float t, Row *row)                      /* 89.65 - 106.46: stripes by the distance from the camera */
 {
 	enum { MAJ = 72, MIN = 36 };
 	static Corner g[2][MIN + 1];
-	static u32 line[W / 2];
+	static u32 line[MAXW / 2];
+	static s16 rows[4][MAXW + 2];                           /* the distances of a line, the one above and below: in the big picture between the map's */
 	const float zcam = C(zt_z), mix = C(zt_mix), major = .02f + 1.31f * mix, minor = 1.614f - 1.07f * mix, off = C(zt_off), tri = 1.0f * C(zt_tri);
 	M34 m = euler(C(zt_rx), C(zt_ry), 0);
 	const float scale = 4096;                               /* val: the distance in 1/4096 */
 	int i, j, y, x;
 	m.o.z = major + minor - zcam;
-	clear(near, W * H); clear(val, W * H);
+	clear(near, MW * MH); clear(val, MW * MH);
 	for (i = 0; i <= MAJ; i++) {
 		const float a = i * (2 * PI / MAJ), sa = sin_(a), ca = cos_(a);
 		Corner *q = g[i & 1], *o = g[~i & 1];
 		for (j = 0; j <= MIN; j++) {
 			const float b = j * (2 * PI / MIN), sb = sin_(b), cb = cos_(b);
 			const V3 p = mul(&m, sa * (major + minor * sb), ca * (major + minor * sb), minor * cb);
-			const float z = maxf(p.z, .15f), f = H / 2 * COT / z;
-			q[j].x = W / 2 + p.x * f; q[j].y = H / 2 - p.y * f; q[j].z = 4000 / z; q[j].v = 1 + scale * minf(p.z, 7.9f);
+			const float z = maxf(p.z, .15f), f = MH / 2 * COT / z;
+			q[j].x = MW / 2 + p.x * f; q[j].y = MH / 2 - p.y * f; q[j].z = 4000 / z; q[j].v = 1 + scale * minf(p.z, 7.9f);
 			if (i && j) {
 				if (minf(minf(q[j].z, q[j - 1].z), minf(o[j].z, o[j - 1].z)) > 4000 / .16f) continue;
-				solid(near, val, W, H, q + j, q + j - 1, o + j); solid(near, val, W, H, o + j - 1, q + j - 1, o + j);
+				solid(near, val, MW, MH, q + j, q + j - 1, o + j); solid(near, val, MW, MH, o + j - 1, q + j - 1, o + j);
 			}
 		}
 	}
 	for (y = 0; y < H; y++) {
-		const s16 *p = val + y * W, *up = y ? p - W : p, *down = y < H - 1 ? p + W : p;
+		const s16 *p = depth(y, rows), *up = depth(y ? y - 1 : y, rows), *down = depth(y < H - 1 ? y + 1 : y, rows);
 		const int wide = .2042f * scale, o = (int)(off * scale) + wide * 64;
 		for (x = 0; x < W; x++) {
 			int v = 255, c = p[x];
@@ -638,12 +656,12 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 }
 #include "colours.h"
 
-int show_init(void *(*big)(unsigned long))
+int show_init(void *(*big)(unsigned long), int hires)
 {
 	void *m = big(DRAW_MEM);
-	near = big(W * H * 2L); val = big(W * H * 2L);
+	near = big(MW * MH * 2L); val = big(MW * MH * 2L);
 	if (!m || !near || !val) return 0;
-	draw_init(m);
+	draw_init(m, hires);
 	return 1;
 }
 void show_frame(float t, Row *row)

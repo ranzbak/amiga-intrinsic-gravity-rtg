@@ -4,19 +4,30 @@
 /* A record is an edge, or a disc (col & DISC). It hangs in the list of the band where it starts, and moves on to the
    next band with what is left of it. */
 typedef struct { int x, dx; s16 y0, y1; u16 next, col; } Rec;   /* x: 1/4096 pixel, dx: a row; y: 1/16 row; disc: dx its radius, y1 its middle */
-enum { DISC = 0x8000, FX = 12, NCOL = 64, BANDS = H / BAND };
+enum { DISC = 0x8000, FX = 12, NCOL = 64 };
 
-u16 curve[2][3][1024];
+int W, H;
+static int bs;                          /* a band is 1 << bs lines: what fits the data cache, 41 KB */
+void draw_size(int w, int h) { W = w; H = h; bs = h & 7 || w > 640 ? 2 : 3; }
+u16 curve[1024][2][4] __attribute__((aligned(16)));
+int ammx;                               /* 1: the loops in AMMX */
 int draw_lost;
+#ifdef TALLY                            /* the work: records x bands, discs x bands, rows of edges, flat ones, their pixels, cells of 8 pixels */
+long tally[6];
+#define COUNT(i) tally[i]++
+#else
+#define COUNT(i)
+#endif
 static Rec *rec;
-static Px *band;                        /* BAND lines of sums, all zero between uses */
-static u8 dirty[BAND][STRIDE / 8 + 3];  /* a byte for each 8 pixels: something was added there */
-static u16 head[BANDS + 1];
+static Px *band;                        /* a band's lines of sums, all zero between uses */
+static u8 dirty[BAND][STRIDE / 8 + 3] __attribute__((aligned(4)));  /* a byte for each 8 pixels: something was added there */
+static u16 head[MAXH / 4 + 1];
 static int nrec;
 static Px pal[NCOL * 2];                /* a colour, and the same negative */
 
-void draw_init(void *mem)
+void draw_init(void *mem, int big)
 {
+	draw_size(big ? MAXW : MAXW / 2, big ? MAXH : MAXH / 2);
 	rec = mem;
 	band = (Px *)(rec + MAXREC);
 	nrec = 1;
@@ -34,8 +45,8 @@ INLINE Rec *new_rec(int y0)
 	Rec *r;
 	if (nrec == MAXREC) { draw_lost++; return 0; }
 	r = rec + nrec;
-	r->next = head[y0 / (16 * BAND)];
-	head[y0 / (16 * BAND)] = nrec++;
+	r->next = head[y0 >> bs + 4];
+	head[y0 >> bs + 4] = nrec++;
 	return r;
 }
 INLINE void edge(float ax, float ay, float bx, float by, int col)
@@ -71,7 +82,7 @@ void disc(float x, float y, float r, int col)
 	if (x - r >= W || x + r <= 0 || y - r >= H || y + r <= 0) {
 		return;
 	}
-	if (r > 200) {                  /* the records' numbers end somewhere: a polygon instead */
+	if (r > 250) {                  /* the records' numbers end somewhere: a polygon instead */
 		static V2 p[96];
 		int i;
 		for (i = 0; i < 96; i++) { p[i].x = x + r * 1.0004f * cos_(i * (2 * PI / 96)); p[i].y = y + r * 1.0004f * sin_(i * (2 * PI / 96)); }
@@ -86,11 +97,18 @@ void disc(float x, float y, float r, int col)
 
 /* ------------------------------------------------------------------ the loops, in C */
 /* part of an edge within one row: h sixteenths high, from x to nx */
-INLINE void put(Px *p, u8 *m, int x, int nx, int h, const Px *c)
+static void put(Px *p, u8 *m, int x, int nx, int h, const Px *c)
 {
 	int xa = x < nx ? x : nx, xb = x < nx ? nx : x, ia, ib, i, k;
-	if (xa < 0) xa = 0;
+	COUNT(2);
 	if (xa >= W << FX) return;
+#ifdef __mc68000__
+	if (ammx) {
+		if (xa >= 0 && xb < W << FX) { am_put(p, m, xa, xb, h, c); return; }
+		if (xb <= 0) { m[0] = 1; for (k = 0; k < 4; k++) p->c[k] += c->c[k] * h; return; }
+	}
+#endif
+	if (xa < 0) xa = 0;
 	if (xb > W << FX) xb = W << FX;
 	if (xb < 0) xb = 0;
 	ia = xa >> FX; ib = xb >> FX;
@@ -104,7 +122,9 @@ INLINE void put(Px *p, u8 *m, int x, int nx, int h, const Px *c)
 		int cov, last[4] = { 0, 0, 0, 0 }, t = (int)((u32)step * a >> 12);
 		cov = t * a >> 13;
 		t += step >> 1;
+		COUNT(3);
 		for (i = ia; ; i++, p++) {
+			COUNT(4);
 			m[i >> 3] = 1;
 			for (k = 0; k < 4; k++) { const int v = c->c[k] * cov >> 8; p->c[k] += v - last[k]; last[k] = v; }
 			if (i == ib + 1) break;
@@ -118,13 +138,14 @@ INLINE void put(Px *p, u8 *m, int x, int nx, int h, const Px *c)
 static u16 circle[257];                 /* half a chord: by the square of the height over the radius */
 static void one_band(int b)
 {
-	const int top = b * BAND * 16, end = top + BAND * 16;
+	const int end = b + 1 << bs + 4, bm = (1 << bs) - 1, stride = W + 8;
 	int n = head[b];
 	while (n) {
 		Rec *r = rec + n;
 		const int next = r->next, stop = r->col & DISC ? r->y1 + (r->dx >> (FX - 4)) + 1 : r->y1, till = stop < end ? stop : end;
 		const Px *c = pal + (r->col & ~DISC);
 		int y = r->y0;
+		COUNT(0);
 		if (r->col & DISC) {
 			/* rows from chord to chord; a cut at the middle, the widest place */
 			const float inv = 16.f / (r->dx >> (FX - 4));
@@ -132,27 +153,41 @@ static void one_band(int b)
 			int w;
 			#define CHORD(y) ({ const int d_ = ((y) - r->y1); const float q_ = d_ * inv; const int i_ = (int)(q_ * q_); i_ >= 256 ? 0 : (int)((R >> 4) * circle[i_] >> 11); })
 			w = CHORD(y);
+			COUNT(1);
 			while (y < till) {
 				int h = 16 - (y & 15), nw;
 				if (y < r->y1 && y + h > r->y1) h = r->y1 - y;
 				if (y + h > till) h = till - y;
 				nw = CHORD(y + h);
-				put(band + (y >> 4) % BAND * STRIDE, dirty[(y >> 4) % BAND], r->x - w, r->x - nw, h, c);
-				put(band + (y >> 4) % BAND * STRIDE, dirty[(y >> 4) % BAND], r->x + w, r->x + nw, h, (const Px *)((const char *)pal + (((const char *)c - (const char *)pal) ^ sizeof(Px))));
+				put(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], r->x - w, r->x - nw, h, c);
+				put(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], r->x + w, r->x + nw, h, (const Px *)((const char *)pal + (((const char *)c - (const char *)pal) ^ sizeof(Px))));
 				y += h; w = nw;
 			}
 		} else {
 			int x = r->x;
 			while (y < till) {
 				int h = 16 - (y & 15), nx;
+#ifdef __mc68000__
+				if (ammx && h == 16 && y + 16 <= till) {        /* all whole rows at once, when they are on the screen */
+					struct am_edge e;
+					e.n = till - y >> 4; nx = x + e.n * r->dx;
+					if (x >= 0 && nx >= 0 && x < W << FX && nx < W << FX) {
+						e.p = band + (y >> 4 & bm) * stride; e.m = dirty[y >> 4 & bm]; e.x = x; e.dx = r->dx; e.c = c;
+						e.step = r->dx ? (16u << 20) / (u32)(r->dx < 0 ? -r->dx : r->dx) : 0; e.stride = stride * 8;
+						am_edge(&e);
+						y += e.n * 16; x = nx;
+						continue;
+					}
+				}
+#endif
 				if (y + h > till) h = till - y;
 				nx = x + (h == 16 ? r->dx : (r->dx >> 4) * h);
-				put(band + (y >> 4) % BAND * STRIDE, dirty[(y >> 4) % BAND], x, nx, h, c);
+				put(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], x, nx, h, c);
 				y += h; x = nx;
 			}
 			r->x = x;
 		}
-		if (y < stop && b + 1 < BANDS) { r->y0 = y; r->next = head[b + 1]; head[b + 1] = n; }
+		if (y < stop && b + 1 < H >> bs) { r->y0 = y; r->next = head[b + 1]; head[b + 1] = n; }
 		n = next;
 	}
 }
@@ -168,21 +203,32 @@ INLINE u32 resolve(const Px *s, int mode, int odd)
 	case XOR: return grey(fold(c[1]));
 	case MASKED: { const int a = fold(c[1]), m = unit(c[2]); return grey(a > m ? a : m); }
 	case LAYERS: { const int a = unit(c[1]) - c[2]; return grey(unit(fold(c[0]) + unit((a < 0 ? 0 : a) + c[3]))); }
-	default: { u16 (*t)[1024] = curve[odd]; const int a = mode == POSTER ? fold(c[0]) >> 5 : 128;
+	default: { const int a = mode == POSTER ? fold(c[0]) >> 5 : 128;
 		int r = c[1] * a >> 12, g = c[2] * a >> 12, b = c[3] * a >> 12;
 		r = r < 0 ? 0 : r > 1023 ? 1023 : r; g = g < 0 ? 0 : g > 1023 ? 1023 : g; b = b < 0 ? 0 : b > 1023 ? 1023 : b;
-		return t[0][r] | t[1][g] | t[2][b]; }
+		return curve[r][odd][0] | curve[g][odd][1] | curve[b][odd][2]; }
 	}
 }
 static void one_line(int y, int mode, const Px *bg, u32 *out)
 {
-	Px *p = band + y % BAND * STRIDE, s = *bg;
-	u8 *m = dirty[y % BAND];
+	const int l = y & (1 << bs) - 1;
+	Px *p = band + l * (W + 8), s = *bg;
+	u8 *m = dirty[l];
 	u32 e = resolve(&s, mode, y & 1), o = resolve(&s, mode, ~y & 1), same = e << 16 | o;
 	int b, i, k;
+#ifdef __mc68000__
+	if (ammx) {
+		static Line *const how[] = { am_grey, am_xor, am_masked, am_layers, am_curves, am_poster };
+		const struct am_line a = { p, m, out, bg, W / 8, curve[0][y & 1], curve[0][~y & 1] };
+		how[mode](&a);
+		m[W / 8] = 0; p[W].l[0] = p[W].l[1] = p[W + 1].l[0] = p[W + 1].l[1] = 0;
+		return;
+	}
+#endif
 	for (b = 0; b < W / 8; b++, p += 8, out += 4) {
 		if (!m[b]) { out[0] = out[1] = out[2] = out[3] = same; continue; }
 		m[b] = 0;
+		COUNT(5);
 		for (i = 0; i < 8; i++) {
 			u32 v;
 			for (k = 0; k < 4; k++) s.c[k] += p[i].c[k];
@@ -197,13 +243,13 @@ static void one_line(int y, int mode, const Px *bg, u32 *out)
 
 void draw_all(int mode, const Px *bg, Row *row)
 {
-	static u32 line[W / 2 + 4] __attribute__((aligned(16)));
+	static u32 line[MAXW / 2 + 4] __attribute__((aligned(16)));
 	int b, y;
 	if (!circle[0]) for (b = 0; b < 257; b++) circle[b] = 32768 * sqrt_(1 - minf(b + .5f, 256) / 256.f) + .5f;
-	for (b = 0; b < BANDS; b++) {
+	for (b = 0; b < H >> bs; b++) {
 		one_band(b);
 		head[b] = 0;
-		for (y = b * BAND; y < (b + 1) * BAND; y++) { one_line(y, mode, bg, line); row(y, line); }
+		for (y = b << bs; y < b + 1 << bs; y++) { one_line(y, mode, bg, line); row(y, line); }
 	}
 	nrec = 1;
 }
