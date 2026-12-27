@@ -11,9 +11,12 @@ HOST    = gcc -g -DHOST -ffast-math -fsingle-precision-constant $(WARN) src/host
 
 all: Intrinsic Intrinsic.info
 
+# elf2hunk makes a far PC-relative jump an absolute one: LoadSeg then sends it astray
+NEAR    = @! $(CROSS)objdump -r $< | grep R_68K_PC32 || { echo "$<: a jump that elf2hunk breaks"; false; }
 # no instruction that a 68060 or 68080 leaves to software: fmovecr, sines and the like, 64 bit mul and div, movep
 # (ammx.S is left out: objdump does not know its words)
 Intrinsic: build/intrinsic.elf
+	$(NEAR)
 	@! $(CROSS)objdump -d $< | sed '/<am_[a-z]*>:$$/,/^$$/d' | grep -E '$(BAD)' || { echo "$<: not for a 68060"; false; }
 	$(TOOLS)/elf2hunk $< $@ > /dev/null
 build/intrinsic.elf: src/amiga.c src/ammx.S $(CORE) $(HDR) music/intrinsic.mod | build
@@ -42,6 +45,7 @@ Intrinsic.zip: Intrinsic Intrinsic.info README.md LICENSE
 # a test of the AMMX loops for the Amiga, its report also on the serial line; see its source
 build/Steps: tools/bench/steps.c tools/bench/steps.S tools/bench/steps_expected.h src/ammx.S src/ammx.h | build
 	$(CROSS)gcc $(M68K) -w -g -flto -flto-partition=one -fwhole-program -Isrc -Wl,--emit-relocs,-Ttext=0 tools/bench/steps.c tools/bench/steps.S -o $@.elf
+	$(subst $<,$@.elf,$(NEAR))
 	$(TOOLS)/elf2hunk $@.elf $@ > /dev/null
 build:
 	mkdir -p $@
