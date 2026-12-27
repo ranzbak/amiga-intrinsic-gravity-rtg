@@ -4,7 +4,8 @@
 typedef struct { int x, dx; s16 y0, y1; u16 next, col; } Rec;   /* x: 1/4096 pixel, dx: a row; y: 1/16 row; disc: dx its radius, y1 its middle */
 #ifdef __mc68000__
 void am_edge(Rec *r, Px *p, u8 *m, const Px *c, int till, int stride);
-void am_put(Px *p, u8 *m, int left, int right, int h, const Px *c);
+typedef struct { int h, left, right; Px *p; u8 *m; const Px *c; } Side;       /* an edge within one row, h/16 high */
+void am_sides(const Side *s, int n);
 const int *am_stamp(const int *s, Px *p, int rows, int stride, const Px *c);
 struct am_line { Px *p; u8 *m; u32 *out; const Px *bg; int cells; const u16 *even, *odd; };
 typedef void Line(const struct am_line *);

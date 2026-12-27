@@ -27,7 +27,8 @@ long tally[6];
 #endif
 static Rec *rec;
 u32 *draw_line;                         /* a line of the picture, on a multiple of 16: Amiga static data are not */
-static u16 circle[257];                 /* half a chord: by the square of the height over the radius */
+enum { TALL = 1024 };
+static u16 circle[TALL + 1];                /* half a chord: by the square of the height over the radius */
 static Px *band;                        /* a band's lines of sums, all zero between uses */
 static u8 dirty[BAND][STRIDE / 8 + 3] __attribute__((aligned(4)));  /* a byte for each 8 pixels: something was added there */
 static u16 head[MAXH / 2 + 1];
@@ -39,7 +40,7 @@ static void waves(void);
 void draw_init(void *mem, int big)
 {
 	int i;
-	for (i = 0; i < 257; i++) circle[i] = 32768 * sqrt_(1 - minf(i + .5f, 256) / 256.f) + .5f;
+	for (i = 0; i <= TALL; i++) circle[i] = 32768 * sqrt_(1 - minf(i + .5f, TALL) / TALL) + .5f;
 	waves();
 	draw_size(big ? MAXW : MAXW / 2, big ? MAXH : MAXH / 2);
 	rec = mem;
@@ -208,7 +209,7 @@ INLINE void put(Px *p, u8 *m, int x, int nx, int h, const Px *c, int k0, int k1)
 	if (xa >= W << FX) return;
 #ifdef __mc68000__
 	if (ammx) {
-		if (xa >= 0 && xb < W << FX) { am_put(p, m, xa, xb, h, c); return; }
+		if (xa >= 0 && xb < W << FX) { const Side s = { h, xa, xb, p, m, c }; am_sides(&s, 1); return; }
 		if (xb <= 0) { m[0] = 1; for (k = k0; k <= k1; k++) p->c[k] += c->c[k] * h; return; }
 	}
 #endif
@@ -238,6 +239,24 @@ INLINE void put(Px *p, u8 *m, int x, int nx, int h, const Px *c, int k0, int k1)
 			if (cov > h << 8) cov = h << 8;
 		}
 	}
+}
+#ifdef __mc68000__
+static Side sides[128];                 /* rows of discs in this band, drawn all at once */
+static int nsides;
+INLINE void side(Px *p, u8 *m, int x, int nx, int h, const Px *c)
+{
+	const int xa = x < nx ? x : nx, xb = x < nx ? nx : x;
+	Side *s = sides + nsides;
+	if (xa < 0 || xb >= W << FX) { put(p, m, x, nx, h, c, 0, 3); return; }
+	s->h = h; s->left = xa; s->right = xb; s->p = p; s->m = m; s->c = c; nsides++;
+}
+#endif
+/* half a disc's width at a height d from its middle, 1/16 row; k: 2^24 / its radius */
+#define PER_R(R16) ((1 << 24) / ((R16) | !(R16)))
+INLINE int chord(int d, int R, int k)
+{
+	const int q = d * k + 2048 >> 12, i = q * q / ((1 << 24) / TALL);
+	return i >= TALL ? 0 : (int)((R >> 4) * circle[i] >> 11);
 }
 /* The same without AMMX for what is wholly on the screen, nearly everything: few numbers at a time, so that they stay in registers.
    p: the first channel of the row's first pixel; col: n colours; step: (h << 20) / (xb - xa) where that is known, or 0 */
@@ -283,16 +302,15 @@ static __attribute__((noinline)) int edge_in1(s16 *p, u8 *m, int x, int dx, int 
 static __attribute__((noinline)) int edge_in3(s16 *p, u8 *m, int x, int dx, int y, int till, const s16 *c) { return edge_in(p, m, x, dx, y, till, c, 3); }
 static __attribute__((noinline)) int disc_in(const Rec *r, s16 *p, u8 *m, int stride, int y, int till, int col)   /* one of less than 16 pixels, in one channel */
 {
-	const int R = r->dx, R16 = R >> FX - 4, inv2 = (256 << 16) / (R16 * R16 | !R16), x = r->x, mid = r->y1;
+	const int R = r->dx, k = PER_R(R >> FX - 4), x = r->x, mid = r->y1;
 	const int neg = -col;
 	int w;
-	#define CHORD_IN(y) ({ const int d_ = (y) - mid, i_ = (int)((u32)(d_ * d_) * inv2 >> 16); i_ >= 256 ? 0 : (int)((R >> 4) * circle[i_] >> 11); })
-	w = CHORD_IN(y);
+	w = chord(y - mid, R, k);
 	while (y < till) {
 		int h = 16 - (y & 15), nw, a, b, step;
 		if (y < mid && y + h > mid) h = mid - y;
 		if (y + h > till) h = till - y;
-		nw = CHORD_IN(y + h);
+		nw = chord(y + h - mid, R, k);
 		a = w < nw ? w : nw; b = w < nw ? nw : w;
 		step = b - a > 1024 ? (h << 20) / (b - a) : 0;      /* a steep one mostly stays in a pixel and needs none */
 		put_in(p, m, x - b, x - a, h, &col, 1, step); put_in(p, m, x + a, x + b, h, &neg, 1, step);
@@ -366,22 +384,24 @@ INLINE void band_of(int b, int k0, int k1)
 			r->dx = to - pool; y = till;
 		} else if (r->col & DISC) {
 			/* rows from chord to chord; a cut at the middle, the widest place */
-			const int R = r->dx, R16 = R >> FX - 4, little = R16 < 256;     /* most are little: whole numbers will do */
-			const float inv = little ? 0 : 16.f / R16;
-			const int inv2 = little ? (256 << 16) / (R16 * R16 | !R16) : 0;
+			const int R = r->dx, k = PER_R(R >> FX - 4);
+			const Px *const away = pal + ((r->col & 2 * NCOL - 1) ^ 1);
 			int w;
-			if (!ammx && little && ch >= 0 && r->x >= R && r->x + R < W << FX) y = disc_in(r, q->c + ch, m, 4 * stride, y, till, c->c[ch]);
-			#define CHORD(y) ({ const int d_ = (y) - r->y1; const float q_ = little ? 0 : d_ * inv; \
-				const int i_ = little ? (int)((u32)(d_ * d_) * inv2 >> 16) : (int)(q_ * q_); i_ >= 256 ? 0 : (int)((R >> 4) * circle[i_] >> 11); })
-			w = CHORD(y);
+			if (!ammx && ch >= 0 && r->x >= R && r->x + R < W << FX) y = disc_in(r, q->c + ch, m, 4 * stride, y, till, c->c[ch]);
+#ifdef __mc68000__
+			if (nsides > 128 - 16) { am_sides(sides, nsides); nsides = 0; }
+#endif
+			w = chord(y - r->y1, R, k);
 			COUNT(1);
 			while (y < till) {
 				int h = 16 - (y & 15), nw;
 				if (y < r->y1 && y + h > r->y1) h = r->y1 - y;
 				if (y + h > till) h = till - y;
-				nw = CHORD(y + h);
-				PUT(q, m, r->x - w, r->x - nw, h, c);
-				PUT(q, m, r->x + w, r->x + nw, h, (const Px *)((const char *)pal + (((const char *)c - (const char *)pal) ^ sizeof(Px))));
+				nw = chord(y + h - r->y1, R, k);
+#ifdef __mc68000__
+				if (ammx) { side(q, m, r->x - w, r->x - nw, h, c); side(q, m, r->x + w, r->x + nw, h, away); } else
+#endif
+				{ PUT(q, m, r->x - w, r->x - nw, h, c); PUT(q, m, r->x + w, r->x + nw, h, away); }
 				y += h; w = nw;
 				if (!(y & 15)) { q += stride; m += sizeof dirty[0]; }
 			}
@@ -409,6 +429,9 @@ INLINE void band_of(int b, int k0, int k1)
 		if (y < stop && b + 1 < low >> bs) { r->y0 = y; r->next = head[b + 1]; head[b + 1] = n; }
 		n = next;
 	}
+#ifdef __mc68000__
+	if (nsides) { am_sides(sides, nsides); nsides = 0; }
+#endif
 }
 
 static __attribute__((noinline)) void band_1(int b) { band_of(b, 1, 1); }

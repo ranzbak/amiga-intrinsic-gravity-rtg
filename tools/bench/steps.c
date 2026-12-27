@@ -20,7 +20,7 @@ static const struct { const char *name; Step *f; Line *line; int kind; } steps[]
 	{ "splat from D", s_splat, 0, 0 }, { "to D", s_todata, 0, 0 }, { "sum and clear", s_sum, 0, 0 },
 	{ "am_grey, no marks", 0, am_grey, 1 }, { "am_grey", 0, am_grey, 2 }, { "am_xor", 0, am_xor, 2 }, { "am_masked", 0, am_masked, 2 },
 	{ "am_layers", 0, am_layers, 2 }, { "am_curves", 0, am_curves, 2 }, { "am_poster", 0, am_poster, 2 },
-	{ "am_put, one pixel", 0, 0, 3 }, { "am_put, two pixels", 0, 0, 4 }, { "am_put, many", 0, 0, 5 }, { "am_edge, steep", 0, 0, 6 }, { "am_edge, flat", 0, 0, 7 } };
+	{ "am_sides, one pixel", 0, 0, 3 }, { "am_sides, two pixels", 0, 0, 4 }, { "am_sides, many", 0, 0, 5 }, { "am_edge, steep", 0, 0, 6 }, { "am_edge, flat", 0, 0, 7 } };
 static u32 one(int n)           /* a step; its checksum */
 {
 	u32 *const p = (u32 *)((u32)room + 15 & ~15), sum = 0;
@@ -42,9 +42,9 @@ static u32 one(int n)           /* a step; its checksum */
 			if (kind <= 2) { const struct am_line a = { q, marks, out, &bg, 40, table[0][0], table[0][1] }; steps[n].line(&a); }
 			else {
 				const int x = 4096 * 8 + (rnd() & 0x7ffff), h = 1 + (rnd() & 15);
-				if (kind == 3) am_put(q, marks, x & ~4095, (x & ~4095) + (rnd() & 4095), h, &c);
-				else if (kind == 4) am_put(q, marks, x, (x | 4095) + 1 + (rnd() & 4095), h, &c);
-				else if (kind == 5) am_put(q, marks, x, x + 9000 + (rnd() & 0x3ffff), h, &c);
+				if (kind == 3) { const Side s = { h, x & ~4095, (x & ~4095) + (rnd() & 4095), q, marks, &c }; am_sides(&s, 1); }
+				else if (kind == 4) { const Side s = { h, x, (x | 4095) + 1 + (rnd() & 4095), q, marks, &c }; am_sides(&s, 1); }
+				else if (kind == 5) { const Side s = { h, x, x + 9000 + (rnd() & 0x3ffff), q, marks, &c }; am_sides(&s, 1); }
 				else { Rec e = { x, kind == 6 ? 1 + (rnd() & 1023) : 5000 + (rnd() & 0xffff), 0, 32, 0, 0 }; am_edge(&e, q, marks, &c, 32, 328 * 8); }
 			}
 			for (i = 0; i < 2 * 2 * 330 + 160; i++) sum = (sum << 1 | sum >> 31) + p[i];

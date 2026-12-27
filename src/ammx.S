@@ -51,7 +51,7 @@
 	.endm
 
 	.text
-	.globl	am_stamp, am_edge, am_put, am_grey, am_xor, am_masked, am_layers, am_curves, am_poster
+	.globl	am_stamp, am_edge, am_sides, am_grey, am_xor, am_masked, am_layers, am_curves, am_poster
 
 /* one row of an edge: from d3 (left) to d4, 1/4096 pixel, both on the screen; E0 the colour, E1 the colour times the row's
    height, E5 the height times 256; d7 = 12; the line's sums at (a0), its dirty bytes at (a1).
@@ -276,21 +276,22 @@ am_stamp:
 	movem.l	(%sp)+,%d2/%d4/%a2
 	rts
 
-	/* (Px *p, u8 *m, int left, int right, int h, const Px *c): one row, h/16 high */
+	/* (const Side *s, int n) */
 	.balignw 16,0x4e71
-am_put:
-	movem.l	%d2-%d7/%a2-%a5,-(%sp)
-	movem.l	44(%sp),%a0-%a1
-	movem.l	52(%sp),%d3-%d5
-	move.l	64(%sp),%a2
-	move.l	%d5,%a5
-	amm	LOAD,AI(2),0,E(0)
-	lsl.l	#8,%d5
-	splat	5,E(5)
-	am	PMUL88,E(5),E(0),E(1)
+am_sides:
+	movem.l	%d2-%d7/%a2-%a6,-(%sp)
+	move.l	48(%sp),%a6
 	moveq	#12,%d7
+1:	movem.l	(%a6)+,%d2-%d4/%a0-%a2
+	move.l	%d2,%a5
+	lsl.l	#8,%d2
+	amm	LOAD,AI(2),0,E(0)
+	splat	2,E(5)
+	am	PMUL88,E(5),E(0),E(1)
 	therow	0
-	movem.l	(%sp)+,%d2-%d7/%a2-%a5
+	subq.l	#1,52(%sp)
+	bne	1b
+	movem.l	(%sp)+,%d2-%d7/%a2-%a6
 	rts
 
 /* a finished line: struct { Px *p; u8 *m; u32 *out; const Px *bg; int cells; const u16 *even, *odd; }. The sums from left to right,
