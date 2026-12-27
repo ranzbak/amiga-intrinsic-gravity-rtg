@@ -1,5 +1,5 @@
 /* bench: whole pictures of the show on the AP68080's RTL bench (tb_ap68080.sv, its memory 8 MB); see bench.sh.
-   For each time in TIMES a stamp before and after; with CHECK the AMMX loops against those in C. */
+   For each time in TIMES a stamp before and after; with CHECK the AMMX loops against those in C; -1 is the start card, -2 the end card. */
 #ifndef HIRES
 #define HIRES 0
 #endif
@@ -40,7 +40,7 @@ __attribute__((used, externally_visible)) int main(void)
 	if (!show_init(big, 0)) return 1;
 	W = 160; H = 64;
 	for (i = 0; i < sizeof when_ / sizeof *when_; i++) {
-		for (ammx = 0; ammx < 2; ammx++) show_frame(when_[i], row);
+		for (ammx = 0; ammx < 2; ammx++) if (when_[i] < 0) show_card(when_[i] < -1, .7f, row); else show_frame(when_[i], row);
 		for (n = 0; n < sizeof kept[0] / 4; n++) if (kept[0][0][n] != kept[1][0][n]) if (!differ++) {       /* the first: where, the C one, the AMMX one */
 			volatile u32 *const log = (u32 *)0x0100F104;
 			*log = n; *log = kept[0][0][n]; *log = kept[1][0][n];

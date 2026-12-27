@@ -369,7 +369,6 @@ int go(void)
 	const char *err = 0;
 	int rc = 20;
 
-	SysBase = *(struct ExecBase *volatile *)4;
 	pr = (struct Process *)FindTask(NULL);
 	if (!pr->pr_CLI) { WaitPort(&pr->pr_MsgPort); wb = GetMsg(&pr->pr_MsgPort); }
 	DOSBase = (struct DosLibrary *)OpenLibrary((STRPTR)"dos.library", 39);
@@ -403,4 +402,21 @@ int go(void)
 	return rc;
 }
 
-__attribute__((used, section(".text.unlikely"))) int _start(void) { return go(); }
+/* a shell gives 4 KB of stack: too little for the scenes, and for Picasso96 under them */
+#define STACK 32768
+int on_stack(struct StackSwapStruct *s, int (*f)(void));
+__asm__(".text\n.balign 4\non_stack: move.l 4(%sp),%d0\n move.l 8(%sp),%d1\n movem.l %a2-%a3/%a6,-(%sp)\n move.l %d0,%a2\n move.l %d1,%a3\n"
+	" move.l 4.w,%a6\n move.l %a2,%a0\n jsr -732(%a6)\n jsr (%a3)\n move.l %d0,%a3\n move.l 4.w,%a6\n move.l %a2,%a0\n jsr -732(%a6)\n" /* StackSwap */
+	" move.l %a3,%d0\n movem.l (%sp)+,%a2-%a3/%a6\n rts\n");
+__attribute__((used, section(".text.unlikely"))) int _start(void)
+{
+	struct StackSwapStruct s;
+	int rc = 20;
+	SysBase = *(struct ExecBase *volatile *)4;
+	if ((s.stk_Lower = AllocMem(STACK, MEMF_ANY))) {
+		s.stk_Upper = (ULONG)s.stk_Lower + STACK; s.stk_Pointer = (APTR)s.stk_Upper;
+		rc = on_stack(&s, go);
+		FreeMem(s.stk_Lower, STACK);            /* after the second swap this is ours again */
+	}
+	return rc;
+}
