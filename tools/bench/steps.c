@@ -20,7 +20,8 @@ static const struct { const char *name; Step *f; Line *line; int kind; } steps[]
 	{ "splat from D", s_splat, 0, 0 }, { "to D", s_todata, 0, 0 }, { "sum and clear", s_sum, 0, 0 },
 	{ "am_grey, no marks", 0, am_grey, 1 }, { "am_grey", 0, am_grey, 2 }, { "am_xor", 0, am_xor, 2 }, { "am_masked", 0, am_masked, 2 },
 	{ "am_layers", 0, am_layers, 2 }, { "am_curves", 0, am_curves, 2 }, { "am_poster", 0, am_poster, 2 },
-	{ "am_sides, one pixel", 0, 0, 3 }, { "am_sides, two pixels", 0, 0, 4 }, { "am_sides, many", 0, 0, 5 }, { "am_edge, steep", 0, 0, 6 }, { "am_edge, flat", 0, 0, 7 } };
+	{ "am_sides, one pixel", 0, 0, 3 }, { "am_sides, two pixels", 0, 0, 4 }, { "am_sides, many", 0, 0, 5 }, { "am_edge, steep", 0, 0, 6 }, { "am_edge, flat", 0, 0, 7 },
+	{ "am_dot", 0, 0, 8 }, { "am_tri", 0, 0, 9 } };
 static u32 one(int n)           /* a step; its checksum */
 {
 	u32 *const p = (u32 *)((u32)room + 15 & ~15), sum = 0;
@@ -39,12 +40,20 @@ static u32 one(int n)           /* a step; its checksum */
 			for (i = 0; i < 2 * 330; i++) q[i].l[0] = q[i].l[1] = 0;
 			for (i = 0; i < 2 * 164; i++) marks[i] = 0;
 			if (kind == 2) for (i = 0; i < 320; i += rnd() & 63) { marks[i >> 3] = 255; q[i].c[rnd() & 3] = (s16)rnd() >> 3; }
-			if (kind <= 2) { const struct am_line a = { q, marks, out, &bg, 40, table[0][0], table[0][1] }; steps[n].line(&a); }
+			if (kind <= 2) { const struct am_line a = { q, marks, out, &bg, 40, table[0][0], table[0][1], (s16 *)table[1][0] }; steps[n].line(&a); }
 			else {
 				const int x = 4096 * 8 + (rnd() & 0x7ffff), h = 1 + (rnd() & 15);
 				if (kind == 3) { const Side s = { h, x & ~4095, (x & ~4095) + (rnd() & 4095), q, marks, &c }; am_sides(&s, 1); }
 				else if (kind == 4) { const Side s = { h, x, (x | 4095) + 1 + (rnd() & 4095), q, marks, &c }; am_sides(&s, 1); }
 				else if (kind == 5) { const Side s = { h, x, x + 9000 + (rnd() & 0x3ffff), q, marks, &c }; am_sides(&s, 1); }
+				else if (kind >= 8) {   /* off white, 1 to 5 cells wide */
+					const s16 a = rnd() & 511, b = rnd() & 511;
+					const struct am_dot d = { -(8 * a), -(4 * b), 300 + a, 256 + 2 * b, 1 + (b >> 1) };
+					const struct am_tri i3 = { { 4 * a - 500, 4 * b - 500, 700 }, { a - 256, b - 256, a - b }, { b - 256, 256 - a, 99 }, 256, 1 + (a >> 1) };
+					u8 *const to = (u8 *)p + (rnd() & 7);
+					for (i = 0; i < 2 * 330; i++) p[i] = -1;
+					if (kind == 8) am_dot(&d, to, h, 1 + t % 5, 64); else am_tri(&i3, to, h, 1 + t % 5, 64);
+				}
 				else { Rec e = { x, kind == 6 ? 1 + (rnd() & 1023) : 5000 + (rnd() & 0xffff), 0, 32, 0, 0 }; am_edge(&e, q, marks, &c, 32, 328 * 8); }
 			}
 			for (i = 0; i < 2 * 2 * 330 + 160; i++) sum = (sum << 1 | sum >> 31) + p[i];

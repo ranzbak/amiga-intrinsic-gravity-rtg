@@ -4,7 +4,7 @@ CROSS   = $(TOOLS)/opt/bin/m68k-amiga-elf-
 CORE    = src/draw.c src/show.c src/player.c
 HDR     = $(wildcard src/*.h)
 WARN    = -Wall -Wextra -Wno-parentheses -Wno-sign-compare -Wno-misleading-indentation
-M68K    = -m68060 -mhard-float -malign-int -Ofast -fsingle-precision-constant -nostdlib -fomit-frame-pointer \
+M68K    = -m68060 -mhard-float -malign-int -mno-strict-align -Ofast -fsingle-precision-constant -nostdlib -fomit-frame-pointer \
           -fno-tree-loop-distribute-patterns -Wno-pointer-sign -Wno-volatile-register-var -Wno-unused-parameter -Wno-array-bounds
 BAD     = \s(fint\.|fintx|fmovecr|f[sd]?(sin|cos|tan|etox|log|mod|rem|scale|sgl)|(mul|div)[su]\.l .*,d[0-7],d[0-7]|movep)
 HOST    = gcc -g -DHOST -ffast-math -fsingle-precision-constant $(WARN) src/host.c $(CORE) -lm

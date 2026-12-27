@@ -13,6 +13,7 @@
 #define PADDW  0x11
 #define PSUBW  0x13                             /* d = b - a */
 #define PSUBUSB 0x16                            /* d = b - a, 0 at least */
+#define PMULH  0x1a                             /* a b >> 16 */
 #define PMULL  0x1b                             /* a b, the low word */
 #define PMUL88 0x18                             /* a b >> 8 */
 #define PMINSW 0x31
@@ -53,7 +54,7 @@
 	.endm
 
 	.text
-	.globl	am_stamp, am_edge, am_sides, am_tri, am_light, am_grey, am_xor, am_masked, am_layers, am_curves, am_poster
+	.globl	am_stamp, am_edge, am_sides, am_tri, am_dot, am_light, am_grey, am_xor, am_masked, am_layers, am_curves, am_poster
 
 /* one row of an edge: from d3 (left) to d4, 1/4096 pixel, both on the screen; E0 the colour, E1 the colour times the row's
    height, E5 the height times 256; d7 = 12; the line's sums at (a0), its dirty bytes at (a1).
@@ -77,18 +78,19 @@
 	mulu.w	%d3,%d4
 	lsr.l	#5,%d4
 	.endif
-	splat	4,E(2)
 	lea	(%a0,%d5.l*8),%a2
-	am	PMUL88,E(2),E(0),E(2)
+	addq.l	#1,%d5
+	splat	4,E(2)
 	lsr.l	#3,%d6
+	lsr.l	#3,%d5
+	am	PMUL88,E(2),E(0),E(2)
+	amd	LOAD,2,8,0,E(4)
 	am	PSUBW,E(2),E(1),E(3)
 	st	(%a1,%d6.l)
 	amm	PADDW,AI(2),E(2),E(2)
-	addq.l	#1,%d5
-	amd	PADDW,2,8,E(3),E(3)
-	lsr.l	#3,%d5
-	amm	STORE,AP(2),E(2),0
 	st	(%a1,%d5.l)
+	am	PADDW,E(4),E(3),E(3)
+	amm	STORE,AP(2),E(2),0
 	amm	STORE,AI(2),E(3),0
 	bra	9f
 5:	/* over several */
@@ -107,35 +109,55 @@
 	and.l	#4095,%d3
 	lea	(%a0,%d5.l*8),%a2
 	neg.l	%d3
-	add.l	#4096,%d3               /* of the first pixel */
+	and.l	#4095,%d4               /* of the last pixel */
+	add.l	#4096,%d3               /* of the first */
 	move.l	%a4,%d0
-	mulu.l	%d3,%d0
+	move.l	%a4,%d1
+	mulu.l	%d3,%d0                 /* the two ends side by side: a product takes 4 clocks */
+	mulu.l	%d4,%d1
 	lsr.l	%d7,%d0
-	move.l	%d0,%d1
-	mulu.l	%d3,%d1
 	lsr.l	%d7,%d1
-	lsr.l	#1,%d1
-	splat	1,E(2)
-	am	PMINSW,E(5),E(2),E(2)
-	am	PMUL88,E(2),E(0),E(4)
-	amm	PADDW,AI(2),E(4),E(3)
-	move.l	%a4,%d3
-	lsr.l	#1,%d3
-	add.l	%d3,%d0
-	amm	STORE,AP(2),E(3),0
-	move.l	%d5,%d1
-	lsr.l	#3,%d1                  /* the marks */
+	mulu.l	%d0,%d3
+	mulu.l	%d1,%d4
+	move.l	%d5,%d1                 /* the marks */
+	lsl.l	#3,%d3                  /* >> 13, in the upper half */
+	lsl.l	#3,%d4
+	lsr.l	#3,%d1
+	vperm	0x4545,0x4545,3,3,E(2)
+	vperm	0x4545,0x4545,4,4,E(6)
 	move.l	%d6,%d3
 	addq.l	#1,%d3
+	am	PMINSW,E(5),E(2),E(2)
 	lsr.l	#3,%d3
+	am	PSUBW,E(6),E(5),E(6)
+	st	(%a1,%d1.l)
+	am	PMUL88,E(2),E(0),E(4)
+	st	(%a1,%d3.l)
+	am	PMUL88,E(6),E(0),E(2)   /* all but the last pixel's */
 	sub.l	%d1,%d3
-	lea	(%a1,%d1.l),%a3
-6:	st	(%a3)+
-	dbra	%d3,6b
+	amm	PADDW,AI(2),E(4),E(3)
 	sub.l	%d5,%d6
+	subq.l	#2,%d3
+	bge	7f
+6:	amm	STORE,AP(2),E(3),0
 	subq.l	#2,%d6
-	bmi.s	8f
-7:	splat	0,E(2)                  /* the pixels between */
+	bge	8f
+5:	am	PSUBW,E(4),E(2),E(3)
+	am	PSUBW,E(2),E(1),E(4)
+	amm	PADDW,AI(2),E(3),E(3)
+	amd	PADDW,2,8,E(4),E(4)
+	amm	STORE,AP(2),E(3),0
+	amm	STORE,AI(2),E(4),0
+	.subsection 1
+7:	lea	1(%a1,%d1.l),%a3        /* more marks between */
+4:	st	(%a3)+
+	dbra	%d3,4b
+	bra	6b
+8:	move.l	%a4,%d3                 /* the pixels between */
+	am	POR,E(2),E(2),E(6)
+	lsr.l	#1,%d3
+	add.l	%d3,%d0
+4:	splat	0,E(2)
 	add.l	%a4,%d0
 	am	PMINSW,E(5),E(2),E(2)
 	am	PMUL88,E(2),E(0),E(2)
@@ -143,23 +165,10 @@
 	am	POR,E(2),E(2),E(4)
 	amm	PADDW,AI(2),E(3),E(3)
 	amm	STORE,AP(2),E(3),0
-	dbra	%d6,7b
-8:	and.l	#4095,%d4               /* the last, and the one after it: all of the height */
-	move.l	%a4,%d0
-	mulu.l	%d4,%d0
-	lsr.l	%d7,%d0
-	mulu.l	%d4,%d0
-	lsr.l	%d7,%d0
-	lsr.l	#1,%d0
-	splat	0,E(2)
-	am	PSUBW,E(2),E(5),E(2)
-	am	PMUL88,E(2),E(0),E(2)
-	am	PSUBW,E(4),E(2),E(3)
-	amm	PADDW,AI(2),E(3),E(3)
-	am	PSUBW,E(2),E(1),E(2)
-	amd	PADDW,2,8,E(2),E(2)
-	amm	STORE,AP(2),E(3),0
-	amm	STORE,AI(2),E(2),0
+	dbra	%d6,4b
+	am	POR,E(6),E(6),E(2)
+	bra	5b
+	.previous
 	.if	\full
 	move.l	%a5,%d0
 	move.l	%a6,%d1
@@ -337,6 +346,10 @@ am_tri:
 	splat	0,E(9)
 	move.w	(%a0)+,%d0
 	splat	0,E(11)
+	subq.l	#2,%d3
+	bmi	.Ltri1
+	beq	.Ltri2
+	addq.l	#2,%d3
 	move.l	%d3,%d5
 	lsl.l	#3,%d5
 	sub.l	%d5,%d4                 /* from a row's end to the next */
@@ -361,7 +374,156 @@ am_tri:
 	movem.l	(%sp)+,%d2-%d5
 	rts
 
-/* a finished line: struct { Px *p; u8 *m; u32 *out; const Px *bg; int cells; const u16 *even, *odd; }. The sums from left to right,
+	.macro	triangle n
+1:	am	POR,E(0),E(0),E(12)
+	am	POR,E(1),E(1),E(13)
+	am	POR,E(2),E(2),E(14)
+	four	E(18)
+	am	PADDW,E(6),E(0),E(0)
+	four	E(19)
+	am	PADDW,E(7),E(1),E(1)
+	.if	\n > 1
+	four	E(20)
+	four	E(21)
+	.endif
+	am	PADDW,E(8),E(2),E(2)
+	am	PACKUSWB,E(18),E(18),E(19)
+	amm	LOAD,AI(1),0,E(19)
+	.if	\n > 1
+	am	PACKUSWB,E(20),E(20),E(21)
+	amd	LOAD,1,8,0,E(21)
+	.endif
+	am	PSUBUSB,E(18),E(19),E(19)
+	.if	\n > 1
+	am	PSUBUSB,E(20),E(21),E(21)
+	.endif
+	subq.l	#1,%d2
+	amm	STORE,AI(1),E(19),0
+	.if	\n > 1
+	amd	STORE,1,8,E(21),0
+	.endif
+	add.l	%d4,%a1
+	bne	1b
+	movem.l	(%sp)+,%d2-%d5
+	rts
+	.endm
+	.balignw 16,0x4e71
+.Ltri1:	triangle 1
+	.balignw 16,0x4e71
+.Ltri2:	triangle 2
+
+	/* (const struct am_dot *t, u8 *p, int rows, int cells, int stride)
+	   E0: y of the row, E1: a row, E2 the middle; E12 on: x x of each four pixels. The usual widths are written out: the end of a
+	   short loop costs 17 clocks, and a store that waits for its number 4 */
+	.macro	dotted n                        /* rows of \n * 8 pixels */
+	.irp	i,0,1,2,3,4,5
+	.if	\i < 2*\n
+	am	PMULH,E(3),E(3),E(12+\i)
+	am	PADDW,E(4),E(3),E(3)
+	.endif
+	.endr
+1:	am	PMULH,E(0),E(0),E(5)
+	am	PADDW,E(1),E(0),E(0)
+	am	PSUBW,E(5),E(2),E(5)
+	.irp	i,0,1,2,3,4,5
+	.if	\i < 2*\n
+	am	PSUBW,E(12+\i),E(5),E(18+\i)
+	.endif
+	.endr
+	.irp	i,0,1,2,3,4,5
+	.if	\i < 2*\n
+	am	PMINSW,E(10),E(18+\i),E(18+\i)
+	.endif
+	.endr
+	.irp	i,0,1,2
+	.if	\i < \n
+	am	PACKUSWB,E(18+2*\i),E(18+2*\i),E(19+2*\i)
+	amd	LOAD,1,8*\i,0,E(19+2*\i)
+	.endif
+	.endr
+	.irp	i,0,1,2
+	.if	\i < \n
+	am	PSUBUSB,E(18+2*\i),E(19+2*\i),E(19+2*\i)
+	.endif
+	.endr
+	subq.l	#1,%d0
+	.irp	i,0,1,2
+	.if	\i < \n
+	amd	STORE,1,8*\i,E(19+2*\i),0
+	.endif
+	.endr
+	add.l	%d1,%a1                 /* leaves the flags */
+	bne	1b
+	movem.l	(%sp)+,%d2-%d3
+	rts
+	.endm
+	.balignw 16,0x4e71
+am_dot:
+	movem.l	%d2-%d3,-(%sp)
+	movem.l	12(%sp),%a0-%a1
+	amq	0,1,2,3,E(18)
+	move.w	(%a0)+,%d0
+	move.w	(%a0)+,%d1
+	splat	0,E(3)
+	move.w	(%a0)+,%d2
+	splat	1,E(0)
+	move.w	(%a0)+,%d3
+	splat	2,E(1)
+	move.w	(%a0)+,%d0
+	splat	3,E(2)
+	splat	0,E(10)
+	am	PMULL,E(18),E(1),E(19)
+	movem.l	20(%sp),%d0-%d2
+	am	PADDW,E(1),E(1),E(4)
+	am	PADDW,E(19),E(3),E(3)   /* x of four pixels */
+	am	PADDW,E(4),E(4),E(4)
+	exg	%d1,%d2                 /* d0 rows, d1 the stride, d2 cells */
+	subq.l	#2,%d2
+	bmi	.Ldot1
+	beq	.Ldot2
+	subq.l	#1,%d2
+	beq	.Ldot3
+	addq.l	#3,%d2                  /* any width */
+	move.l	%d2,%d3
+	lsl.l	#3,%d3
+	sub.l	%d3,%d1                 /* from a row's end to the next */
+	am	PADDW,E(4),E(4),E(6)    /* 8 pixels */
+	am	PADDW,E(4),E(3),E(4)
+	subq.l	#1,%d2
+1:	am	PMULH,E(0),E(0),E(5)
+	am	PADDW,E(1),E(0),E(0)
+	am	POR,E(3),E(3),E(12)
+	am	PSUBW,E(5),E(2),E(5)
+	am	POR,E(4),E(4),E(13)
+	am	PMULH,E(3),E(3),E(15)
+	move.l	%d2,%d3
+	am	PMULH,E(4),E(4),E(16)
+2:	am	PSUBW,E(15),E(5),E(15)
+	am	PSUBW,E(16),E(5),E(16)
+	am	PMINSW,E(10),E(15),E(15)
+	am	PMINSW,E(10),E(16),E(16)
+	am	PADDW,E(6),E(12),E(12)
+	am	PACKUSWB,E(15),E(15),E(16)
+	amm	LOAD,AI(1),0,E(20)
+	am	PADDW,E(6),E(13),E(13)
+	am	PSUBUSB,E(15),E(20),E(20)
+	am	PMULH,E(12),E(12),E(15)
+	am	PMULH,E(13),E(13),E(16)
+	amm	STORE,AP(1),E(20),0
+	dbra	%d3,2b
+	add.l	%d1,%a1
+	subq.l	#1,%d0
+	bne	1b
+	movem.l	(%sp)+,%d2-%d3
+	rts
+	.balignw 16,0x4e71
+.Ldot1:	dotted	1
+	.balignw 16,0x4e71
+.Ldot2:	dotted	2
+	.balignw 16,0x4e71
+.Ldot3:	dotted	3
+
+/* a finished line: struct { Px *p; u8 *m; u32 *out; const Px *bg; int cells; const void *even, *odd; const s16 *by; }. The sums from left to right,
    each 8 pixels that have a mark; their memory is cleared. E0 (grey: E15) the sum, E1 zero */
 	.macro	fold s,d                        /* 1 + 1 = 0 */
 	am	PAND,E(2),\s,\d
@@ -487,115 +649,38 @@ am_layers:
 	greys	h_layers
 
 /* with the tables, a3 for the even pixels, a4 for the odd ones: 16 bytes for each 1/32: r, g, b */
-	.macro	c_index
+	.macro	lookup an,to
 	am	PMAXSW,E(1),E(0),E(8)
 	am	PMUL88,E(6),E(8),E(8)
-	.endm
-	.macro	p_index                         /* a, folded, goes along in the first word */
-	am	PMAXSW,E(1),E(0),E(8)
-	fold	E(0),E(9)
-	vperm	0x01ab,0xcdef,E(9),E(8),E(8)
-	am	PMUL88,E(6),E(8),E(8)
-	.endm
-	.macro	tables an,to
+	am	PAND,E(7),E(8),0
+	vperm	0x0123,0x0123,0,0,1
 	move.w	(\an,%d1.w),\to
 	or.w	4(\an,%d0.w),\to
 	swap	%d0
 	or.w	2(\an,%d0.w),\to
 	.endm
-	.macro	c_edge an,to,n
-	.endm
-	.macro	p_edge an,to,n                  /* not all shown: the pixel times a, 32 = 1. Before the tables it would harden the edges */
-	cmp.l	#2048<<16,%d1
-	bcs	.Lpart\n
-	.subsection 1
-.Lpart\n:
-	swap	%d1
-	add.w	#32,%d1
-	lsr.w	#6,%d1
-	beq.s	7f
-	swap	%d1
-	tables	\an,\to
-	swap	%d1
-	move.w	\to,%d0
-	and.l	#63,%d1
-	swap	%d0
-	move.w	\to,%d0
-	and.l	#0x07e0f81f,%d0
-	mulu.l	%d1,%d0
-	lsr.l	#5,%d0
-	and.l	#0x07e0f81f,%d0
-	move.w	%d0,\to
-	swap	%d0
-	or.w	%d0,\to
-	bra	.Lwhole\n
-7:	clr.w	\to
-	bra	.Lwhole\n
-	.previous
-	.endm
-	.macro	lookup how,an,to
-	\how\()_index
-	am	PAND,E(7),E(8),0
-	vperm	0x0123,0x0123,0,0,1
-	\how\()_edge \an,\to,\@
-	tables	\an,\to
-.Lwhole\@:
-	.endm
-	.macro	all_shown
-	.endm
-	.macro	all_hidden                      /* 8 pixels that a hides all, a third of a poster: only their sum counts */
-	amm	LOAD,AI(0),0,E(8)
-	.irp	at,8,16,24,32,40,48,56
-	amd	POR,0,\at,E(8),E(8)
-	.endr
-	fold	E(0),E(9)
-	am	PMUL88,E(10),E(9),E(9)
-	am	POR,E(8),E(9),E(9)              /* a is 0, and stays so */
-	vperm	0x0123,0x0123,E(9),E(9),0
-	swap	%d0
-	tst.w	%d0
-	bne	3f
-	.rept	8
-	next
-	.endr
-	move.w	(%a3),%d2
-	or.w	2(%a3),%d2
-	or.w	4(%a3),%d2
-	swap	%d2
-	move.w	(%a4),%d2
-	or.w	2(%a4),%d2
-	or.w	4(%a4),%d2
-	move.l	%d2,(%a2)+
-	move.l	%d2,(%a2)+
-	move.l	%d2,(%a2)+
-	move.l	%d2,(%a2)+
-	dbra	%d3,1b
-	bra	9f
-3:
-	.endm
-	.macro	colours how,first
+	.balignw 16,0x4e71
+am_curves:
 	linestart
 	move.l	%d1,%d3
 	amw	128,E(6)
 	amw	0xfff0,E(7)
-	amw	8,E(10)
 1:	tst.b	(%a1)+
 	beq	4f
 2:	clr.b	-1(%a1)
-	\first
 	.rept	4
 	next
-	lookup	\how,%a3,%d2
+	lookup	%a3,%d2
 	swap	%d2
 	next
-	lookup	\how,%a4,%d2
+	lookup	%a4,%d2
 	move.l	%d2,(%a2)+
 	.endr
 	dbra	%d3,1b
 	bra	9f
-4:	lookup	\how,%a3,%d2
+4:	lookup	%a3,%d2
 	swap	%d2
-	lookup	\how,%a4,%d2
+	lookup	%a4,%d2
 5:	move.l	%d2,(%a2)+
 	move.l	%d2,(%a2)+
 	lea	64(%a0),%a0
@@ -607,13 +692,116 @@ am_layers:
 	dbra	%d3,2b
 9:	movem.l	(%sp)+,%d2-%d3/%a2-%a4
 	rts
+
+/* tone: a sum times E5, and E6 or E7 (even and odd pixels), 0..255. Four pixels, their sums from \s on: */
+	.macro	light4 s                        /* a shows all of them */
+	.irp	i,0,1,2,3
+	am	PMULH,E(5),E(\s+\i),E(16+\i)
+	.endr
+	.irp	i,0,1,2,3
+	am	PADDW,E(6+(\i&1)),E(16+\i),E(16+\i)
+	.endr
+	.endm
+	.macro	part4 s                         /* each times its own a, folded */
+	light4	\s
+	am	TRANSHI,E(\s),0,E(20)
+	am	PAND,E(2),E(20),E(20)
+	am	PSUBW,E(20),E(3),E(21)
+	am	PMINSW,E(21),E(20),E(20)
+	am	PMUL88,E(4),E(20),E(20)
+	.irp	i,0,1,2,3
+	am	PMINSW,E(0),E(16+\i),E(16+\i)
+	.endr
+	vperm	0x0101,0x0101,E(20),E(20),E(21)
+	vperm	0x2323,0x2323,E(20),E(20),E(22)
+	vperm	0x4545,0x4545,E(20),E(20),E(23)
+	vperm	0x6767,0x6767,E(20),E(20),E(20)
+	.irp	i,0,1,2,3
+	am	PMAXSW,E(1),E(16+\i),E(16+\i)
+	.endr
+	am	PMUL88,E(21),E(16),E(16)
+	am	PMUL88,E(22),E(17),E(17)
+	am	PMUL88,E(23),E(18),E(18)
+	am	PMUL88,E(20),E(19),E(19)
+	.endm
+	.macro	to565
+	am	PACKUSWB,E(16),E(16),E(17)
+	am	PACKUSWB,E(18),E(18),E(19)
+	am	PACK3216,E(16),E(16),E(18)
 	.endm
 	.balignw 16,0x4e71
-am_curves:
-	colours	c,all_shown
-	.balignw 16,0x4e71
 am_poster:
-	colours	p,all_hidden
+	linestart
+	move.l	4+20(%sp),%a0
+	move.l	28(%a0),%a3
+	amm	LOAD,AI(4),0,E(7)
+	move.l	(%a0),%a0
+	am	POR,E(0),E(0),E(15)             /* the sum */
+	amm	LOAD,AI(3),0,E(5)
+	move.l	%d2,%a3
+	amm	LOAD,AI(3),0,E(6)
+	amw	255,E(0)
+1:	tst.b	(%a1)+
+	beq	4f
+2:	clr.b	-1(%a1)
+	amm	LOAD,AI(0),0,E(8)
+	am	PAND,E(2),E(15),E(16)
+	.irp	at,8,16,24
+	amd	POR,0,\at,E(8),E(8)
+	.endr
+	am	PSUBW,E(16),E(3),E(17)
+	.irp	at,32,40,48,56
+	amd	POR,0,\at,E(8),E(8)
+	.endr
+	am	PMINSW,E(17),E(16),E(16)
+	am	PMUL88,E(4),E(16),E(16)
+	vperm	0x0189,0x0189,E(8),E(16),0      /* does a change here, and what is it before */
+	sum	E(15),E(8)
+	sum	E(8),E(9)
+	sum	E(9),E(10)
+	sum	E(10),E(11)
+	sum	E(11),E(12)
+	sum	E(12),E(13)
+	sum	E(13),E(14)
+	sum	E(14),E(15)
+	tst.l	%d0
+	beq.s	6f
+	cmp.l	#256,%d0
+	bne	3f
+	light4	8
+	to565
+	amm	STORE,AP(2),E(16),0
+	light4	12
+	to565
+	amm	STORE,AP(2),E(16),0
+	dbra	%d1,1b
+	bra	9f
+6:	amm	STORE,AP(2),E(1),0              /* 8 pixels that a hides all, a third of a poster: only their sum counts */
+	amm	STORE,AP(2),E(1),0
+	dbra	%d1,1b
+	bra	9f
+3:	part4	8
+	to565
+	amm	STORE,AP(2),E(16),0
+	part4	12
+	to565
+	amm	STORE,AP(2),E(16),0
+	dbra	%d1,1b
+	bra	9f
+4:	.irp	i,8,9,10,11
+	am	POR,E(15),E(15),E(\i)
+	.endr
+	part4	8
+	to565
+5:	amm	STORE,AP(2),E(16),0
+	lea	64(%a0),%a0
+	amm	STORE,AP(2),E(16),0
+	tst.b	(%a1)+
+	dbne	%d1,5b
+	beq.s	9f
+	dbra	%d1,2b
+9:	movem.l	(%sp)+,%d2-%d3/%a2-%a4
+	rts
 
 	/* (u8 *p, const u8 *m, u32 *out, int cells) */
 	.balignw 16,0x4e71

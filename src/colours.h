@@ -187,9 +187,20 @@ static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7
 }
 
 /* ------------------------------------------------------------------ 2:36 lamps: rings, stripes, the poster */
-static float glow, lifted, level;
-static float graded(float x) { x = x * (1 + glow) * level; return pow_(2 * (x - lifted * (1 - x)), .988f); }
-static float bright(float x) { return 3.5f * x - .221f; }
+/* light = slope * sum + more, both 1 = full: the original's curve, (2.2432 x - .2432) ^ .988, is that but for .14 of a level of 31 */
+static void draw_lit(float slope, float more, Row *row)
+{
+	const Px bg = { { 4096, 0, 0, 0 } };
+	int i;
+	for (i = 1; i < 4; i++) {
+		const int g = i == 2, top = g ? 252 : 248;
+		tone.by[i] = slope * top * 16 + .5f;
+		tone.more[0][i] = tone.more[1][i] = round_(more * top);
+		tone.more[0][i] += g ? 1 : 2; tone.more[1][i] += g ? 3 : 5;
+	}
+	draw_all(POSTER, &bg, row);
+}
+#define GRADED(glow, level) (1 + (glow)) * (level) * .5597f, -.246f
 
 static void scene_wheel(float t, Row *row)                      /* 156.7 - 175.3 */
 {
@@ -207,9 +218,7 @@ static void scene_wheel(float t, Row *row)                      /* 156.7 - 175.3
 		if (sides > 32) { round_disc(&v, r1, RGB + i); if (r0 != 0) round_disc(&v, fabs_(r0), RGB + i + (r0 > 0 ? NEG : 0)); }
 		else { ngon(&v, sides, r1, RGB + i); if (fabs_(r0) > .001f) ngon(&v, sides, r0, RGB + i + (r0 > 0 ? NEG : 0)); }
 	}
-	glow = C(cr_glow); lifted = .1216f; level = 1.15f;
-	tones(.25f, graded, glow);
-	show(CURVES, 0, 0, 0, row);
+	draw_lit(GRADED(C(cr_glow), 1.15f), row);
 }
 
 static void scene_stripes(float t, Row *row)                    /* 175.3 - 180.18 */
@@ -230,8 +239,7 @@ static void scene_stripes(float t, Row *row)                    /* 175.3 - 180.1
 			box(&o, w, lit * h, RGB + i);
 		}
 	}
-	tones(.25f, bright, 0);
-	show(CURVES, 0, 0, 0, row);
+	draw_lit(3.5f / 4, -.221f, row);
 }
 
 static void line_of(const View *v, const s16 *q, float x, float y, float size_, int col)
@@ -243,6 +251,8 @@ static void scene_poster(float t, Row *row)                     /* 180.18 - 206.
 {
 	const View b = view(4.915f, 0, 0, 0);
 	const float dn = C(nv_n), dv = C(nv_v), y = C(nv_y), spin = C(nv_spin), rot = C(nv_rot), text = C(nv_text);
+	static float kept_x;                    /* the text only moves to the right */
+	static int kept_h;
 	View v;
 	float s, x;
 	int i;
@@ -256,10 +266,13 @@ static void scene_poster(float t, Row *row)                     /* 180.18 - 206.
 		shape(&v, s_bigV, 10 / 30000.f, WHITE);
 	}
 	v = turn(&b, C(nv_tx), -1.504f, .06667f, .06667f, 70);
-	if (text > 0) {
+	if (text > 0 && kept_h == H) draw_kept(v.ox - kept_x);
+	else if (text > 0) {
+		const int from = draw_mark();
 		line_of(&v, s_nv, -4.58f, -4.426f, 1.691f, ALPHA); line_of(&v, s_nv15, 22.78f, -4.426f, 1.691f, ALPHA);
 		line_of(&v, s_color, -3.08f, -8.52f, .94f, ALPHA); line_of(&v, s_march, -1.4f, -12.4f, .94f, ALPHA);
 		line_of(&v, s_url, -.2f, -16.2f, .94f, ALPHA);
+		draw_keep(from); kept_x = v.ox; kept_h = H;
 	}
 	v = view(10, 0, 0, 0);
 	v = turn(&v, 4.12f, -3.5f, 1, 1, rot);
@@ -272,9 +285,7 @@ static void scene_poster(float t, Row *row)                     /* 180.18 - 206.
 		colour(RGB + i, 0, c[0] * 1024 + .5f, c[1] * 1024 + .5f, c[2] * 1024 + .5f);
 		box(&p, 70.6f, 6.8f, RGB + i);
 	}
-	glow = .88f; lifted = .1216f; level = 1.85f;
-	tones(.25f, graded, -1);
-	{ Px bg = { { 4096, 0, 0, 0 } }; draw_all(POSTER, &bg, row); }
+	draw_lit(GRADED(.88f, 1.85f), row);
 }
 static void show_colours(float t, Row *row)
 {

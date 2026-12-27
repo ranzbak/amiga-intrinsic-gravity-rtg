@@ -17,6 +17,7 @@ static int low;                         /* the lines to draw: H, or half of them
 static int bs;                          /* a band is 1 << bs lines: 21 KB, to fit the data cache beside the rest */
 void draw_size(int w, int h) { W = w; H = low = h; bs = w > MAXW / 2 ? 1 : 2; }
 u16 curve[1024][2][4] __attribute__((aligned(16)));
+struct tone tone __attribute__((aligned(16)));
 int ammx;                               /* 1: the loops in AMMX */
 int draw_lost;
 #ifdef TALLY                            /* the work: records x bands, discs x bands, rows of edges, flat ones, their pixels, cells of 8 pixels */
@@ -26,6 +27,8 @@ long tally[6];
 #define COUNT(i)
 #endif
 static Rec *rec;
+static Rec *kept;                       /* see draw_keep() */
+static int nkept;
 u32 *draw_line;                         /* a line of the picture, on a multiple of 16: Amiga static data are not */
 enum { TALL = 1024 };
 static u16 circle[TALL + 1];                /* half a chord: by the square of the height over the radius */
@@ -47,6 +50,7 @@ void draw_init(void *mem, int big)
 	draw_line = (u32 *)(rec + MAXREC);
 	band = (Px *)(draw_line + MAXW / 2 + 4);
 	pool = (int *)(band + BAND * STRIDE + 2);
+	kept = (Rec *)(pool + POOL);
 	nrec = 1;
 }
 void colour(int n, int a, int r, int g, int b)
@@ -120,6 +124,19 @@ void poly(const V2 *p, int n, int col)
 	const V2 *q = p + n - 1;
 	col = 2 * (col & 63) + 1 - (col >> 6);
 	for (; n; n--, q = p++) edge(q->x, q->y, p->x, p->y, col);
+}
+/* what never changes its shape: its edges are kept, and moved. from: draw_mark() before it was drawn. All of it has to be on the screen */
+int draw_mark(void) { return nrec; }
+void draw_keep(int from) { for (nkept = 0; from < nrec && nkept < MAXKEPT; ) kept[nkept++] = rec[from++]; }
+void draw_kept(float right)
+{
+	const int dx = round_(right * (1 << FX));
+	const Rec *k = kept, *const end = kept + nkept;
+	for (; k < end; k++) {
+		Rec *const r = new_rec(k->y0);
+		if (!r) return;
+		r->x = k->x + dx; r->dx = k->dx; r->y0 = k->y0; r->y1 = k->y1; r->col = k->col;
+	}
 }
 void poly_edge(V2 a, V2 b, int col) { edge(a.x, a.y, b.x, b.y, 2 * (col & 63) + 1 - (col >> 6)); }
 void disc(float x, float y, float r, int col)
@@ -405,6 +422,7 @@ static __attribute__((noinline)) void band_4(int b) { band_of(b, 0, 3); }
 static void one_band(int b, int mode) { if (first_of(mode) == 0) band_4(b); else if (last_of(mode) == 1) band_1(b); else band_3(b); }
 
 INLINE int unit(int v) { return v < 0 ? 0 : v > 4096 ? 4096 : v; }
+INLINE int byte(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
 INLINE int fold(int v) { v &= 8191; return v > 4096 ? 8192 - v : v; }
 INLINE u32 grey(int v) { v >>= 4; if (v > 255) v = 255; return (v & 0xf8) << 8 | (v & 0xfc) << 3 | v >> 3; }
 INLINE u32 resolve(const Px *s, int mode, int odd)
@@ -415,14 +433,15 @@ INLINE u32 resolve(const Px *s, int mode, int odd)
 	case XOR: return grey(fold(c[1]));
 	case MASKED: { const int a = fold(c[1]), m = unit(c[2]); return grey(a > m ? a : m); }
 	case LAYERS: { const int a = unit(c[1]) - c[2]; return grey(unit(fold(c[0]) + unit((a < 0 ? 0 : a) + c[3]))); }
-	default: { const int a = mode == POSTER ? fold(c[0]) + 64 >> 7 : 32;    /* after the tables: they would harden the edges */
+	case POSTER: {                          /* the edges after the tone: it would harden them */
+		const s16 *more = tone.more[odd];
+		const int a = fold(c[0]) >> 4;
+		#define LIGHT(i) (byte((c[i] * tone.by[i] >> 16) + more[i]) * a >> 8)
+		return LIGHT(1) >> 3 << 11 | LIGHT(2) >> 2 << 5 | LIGHT(3) >> 3; }
+	default: {
 		int r = c[1] >> 5, g = c[2] >> 5, b = c[3] >> 5;
-		u32 v;
 		r = r < 0 ? 0 : r; g = g < 0 ? 0 : g; b = b < 0 ? 0 : b;
-		v = curve[r][odd][0] | curve[g][odd][1] | curve[b][odd][2];
-		if (a == 32) return v;
-		v = ((v << 16 | v) & 0x07e0f81f) * a >> 5 & 0x07e0f81f;
-		return (v >> 16 | v) & 0xffff; }
+		return curve[r][odd][0] | curve[g][odd][1] | curve[b][odd][2]; }
 	}
 }
 INLINE void line_in(int y, int mode, const Px *bg, u32 *out)
@@ -462,7 +481,8 @@ static void one_line(int y, int mode, const Px *bg, u32 *out)
 		u8 *m = dirty[l];
 		Px *p = band + l * (W + 8);
 		static Line *const how[] = { am_grey, am_xor, am_masked, am_layers, am_curves, am_poster };
-		const struct am_line a = { p, m, out, bg, W / 8, curve[0][y & 1], curve[0][~y & 1] };
+		const int odd = y & 1, light = mode == POSTER;
+		const struct am_line a = { p, m, out, bg, W / 8, light ? (void *)tone.more[odd] : curve[0][odd], light ? (void *)tone.more[!odd] : curve[0][!odd], tone.by };
 		how[mode](&a);
 		m[W / 8] = 0; p[W].l[0] = p[W].l[1] = p[W + 1].l[0] = p[W + 1].l[1] = 0;
 		return;

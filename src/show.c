@@ -265,9 +265,186 @@ static int used_x0, used_x1, used_y0, used_y1;                  /* where val is 
 static void all_used(void) { used_x0 = used_y0 = 0; used_x1 = W; used_y1 = H; }
 static void clear(s16 *p, int n) { u32 *q = (u32 *)p; for (n /= 8; n; n--) { *q++ = 0; *q++ = 0; *q++ = 0; *q++ = 0; } }
 
+static int wave_[1025];                                         /* sines, 32768 = 1 */
+INLINE int turned(u32 a) { const int *w = wave_ + (a >> 22); return w[0] + ((w[1] - w[0]) * (int)(a >> 14 & 255) >> 8); }
+/* The sunflower's triangles and the dots: small, black, and as black where they overlap. So no edges and no sums over a line: from the
+   place comes how much of a pixel one covers, 8 pixels at a time, and that goes off a band of brightness, a byte a pixel */
+enum { BAND_H = 16, MARGIN = 8, SHIFT = 256, FINE_XY = 5, MAXTRI = 36000 };        /* MARGIN: pixels left and right of the screen; x, y are kept as 1/32, plus SHIFT */
+typedef struct { u16 x, y, r, turn, next, light; } Tri;
+static Tri *tris;
+static int ntri;
+static u16 tri_head[MAXH / BAND_H + 1];
+static u8 *lit;                                                 /* the band */
+static u8 lit_marks[MAXW / 8 + 4] __attribute__((aligned(4)));
+INLINE void tri_put(int x, int y, int r, u32 turn_, int light)  /* the middle, 1 << FX a pixel; r: 256 a pixel */
+{
+	const int top = (y >> 4) - r;
+	Tri *const p = tris + ntri + 1;
+	if (x + (r << 4) < 0 || x - (r << 4) >= W << FX || top >= H << 8 || (y >> 4) + r < 0) return;
+	if (ntri == MAXTRI) { draw_lost++; return; }
+	p->x = (x >> FX - FINE_XY) + (SHIFT << FINE_XY); p->y = (y >> FX - FINE_XY) + (SHIFT << FINE_XY); p->r = r; p->turn = turn_ >> 16; p->light = light;
+	{ u16 *const h = tri_head + (top < 0 ? 0 : top / (256 * BAND_H)); p->next = *h; *h = ++ntri; }
+}
+/* triangles: from the distances to the three sides (8.8 fixed point). It is an edge's width off at the corners only */
+static void tri_rows(const struct am_tri *t, u8 *p, int rows, int cells, int stride)
+{
+	int x, y, i;
+	for (y = 0; y < rows; y++, p += stride) for (x = 0; x < 8 * cells; x++) {
+		int v = 0;
+		for (i = 0; i < 3; i++) { const s16 d = t->v[i] + x * t->dx[i] + y * t->dy[i], most = i ? t->one : -t->one; v += d < most ? d : most; }
+		v = (s16)v * t->light >> 8; v = p[x] - (v < 0 ? 0 : v > 255 ? 255 : v); p[x] = v < 0 ? 0 : v;
+	}
+}
+#ifdef __mc68000__
+#define TRI_ROWS (ammx ? am_tri : tri_rows)
+#else
+#define TRI_ROWS tri_rows
+#endif
+#define LEAST(a, b, c) ({ const int a_ = a, b_ = b, c_ = c, d_ = a_ < b_ ? a_ : b_; d_ < c_ ? d_ : c_; })
+#define MOST(a, b, c) (-LEAST(-(a), -(b), -(c)))
+static void tri_band(int b)
+{
+	const int stride = W + 2 * MARGIN;
+	/* of the last triangle; the copies of one follow each other. To the corners, 32768 = 1: each looks away from a side; and the box */
+	int ux[3] = { 0 }, uy[3] = { 0 }, left_ = 0, right_ = 0, top = 0, bottom = 0, half = 0, few = 0;
+	u32 was = 0;
+	int n = tri_head[b], i;
+	struct am_tri t = { 0 };
+	tri_head[b] = 0;
+	while (n) {
+		Tri *const p = tris + n;
+		const int r = p->r, cx = (p->x << 8 - FINE_XY) - (SHIFT << 8), cy = (p->y << 8 - FINE_XY) - (SHIFT << 8), next = p->next;
+		int y0, y1, x0, x1, px, py, cells;
+		if (((u32)p->turn << 16 | r) != was) {
+			const u32 a = (u32)p->turn << 16;
+			was = a | r;
+			ux[0] = -turned(a); uy[0] = -turned(a + (1u << 30));
+			ux[1] = -(ux[0] >> 1) - (28378 * uy[0] >> 15); uy[1] = -(uy[0] >> 1) + (28378 * ux[0] >> 15);
+			ux[2] = -ux[0] - ux[1]; uy[2] = -uy[0] - uy[1];
+			left_ = LEAST(ux[0], ux[1], ux[2]) * r >> 15; right_ = MOST(ux[0], ux[1], ux[2]) * r >> 15;
+			top = LEAST(uy[0], uy[1], uy[2]) * r >> 15; bottom = MOST(uy[0], uy[1], uy[2]) * r >> 15;
+			half = (r >> 1) + 2048 / (r + 64) + 128;        /* small ones a little larger: their corners are cut */
+			few = r < 28 << 8 ? 0 : r < 56 << 8 ? 1 : 2;    /* large ones in halves and quarters, to stay within 16 bits */
+			for (i = 0; i < 3; i++) { t.dx[i] = ux[i] + (64 << few) >> 7 + few; t.dy[i] = uy[i] + (64 << few) >> 7 + few; }
+			t.one = 256 >> few;
+		}
+		y0 = cy + top >> 8; y1 = (cy + bottom >> 8) + 1;
+		if (y1 > (b + 1) * BAND_H) {
+			if ((b + 1) * BAND_H < H) { p->next = tri_head[b + 1]; tri_head[b + 1] = n; }
+			y1 = (b + 1) * BAND_H;
+		}
+		n = next;
+		if (y0 < b * BAND_H) y0 = b * BAND_H;
+		x0 = cx + left_ >> 8; x1 = cx + right_ >> 8;
+		if (x0 < -MARGIN) x0 = -MARGIN;
+		if (x1 >= W) x1 = W - 1;
+		if (y0 >= y1 || x0 > x1) continue;
+		px = x0 * 256 + 128 - cx; py = y0 * 256 + 128 - cy;
+		t.v[0] = (px * ux[0] + py * uy[0] >> 15) + half - 512 >> few;
+		t.v[1] = (px * ux[1] + py * uy[1] >> 15) + half >> few;
+		t.v[2] = (px * ux[2] + py * uy[2] >> 15) + half >> few;
+		t.light = p->light << few;
+		cells = (x1 - x0 >> 3) + 1;
+		for (i = x0 + MARGIN >> 3; i <= x0 + MARGIN + 8 * cells - 1 >> 3; i++) lit_marks[i] = 1;
+		TRI_ROWS(&t, lit + MARGIN + (y0 & BAND_H - 1) * stride + x0, y1 - y0, cells, stride);
+	}
+}
+/* dots: 1/2 + (r r - d d) / 2 r at a distance d, 256 = 1 pixel: all of it a pixel's width further in, none further out, and the area is
+   right. d d / 2 r is the sum of two squares: of x and y times 256 / sqrt(2 r). A pale dot has its light in that scale */
+static u16 rate[4096], pale[257];                               /* by r / 16: 256 times that; the square root of a light, 256 = 1 */
+INLINE void dot_put(int x, int y, int r, int light)             /* as tri_put() */
+{
+	enum { LEAST_R = 154 };
+	int n;
+	if (r < LEAST_R) { light = light * r * r / (LEAST_R * LEAST_R); r = LEAST_R; if (!light) return; }      /* less than a pixel: a paler one */
+	if (r * light < 7 << 20) tri_put(x, y, r, 0, light);
+	else for (light >>= 2, n = 4; n; n--) tri_put(x, y, r, 0, light);       /* four pale ones, to stay within 16 bits */
+}
+static void dot_rows(const struct am_dot *t, u8 *p, int rows, int cells, int stride)
+{
+	int x, y;
+	for (y = 0; y < rows; y++, p += stride) {
+		const s16 v = t->y + y * t->step, most = t->middle - (v * v >> 16);
+		for (x = 0; x < 8 * cells; x++) {
+			const s16 u = t->x + x * t->step;
+			int d = most - (u * u >> 16);
+			d = d < t->light ? d : t->light; d = p[x] - (d < 0 ? 0 : d > 255 ? 255 : d); p[x] = d < 0 ? 0 : d;
+		}
+	}
+}
+#ifdef __mc68000__
+#define DOT_ROWS (ammx ? am_dot : dot_rows)
+#else
+#define DOT_ROWS dot_rows
+#endif
+static void dot_band(int b)
+{
+	const int stride = W + 2 * MARGIN, from = b * BAND_H, till = from + BAND_H;
+	int n = tri_head[b], i;
+	tri_head[b] = 0;
+	while (n) {
+		Tri *const p = tris + n;
+		const int r = p->r, cx = (p->x << 8 - FINE_XY) - (SHIFT << 8), cy = (p->y << 8 - FINE_XY) - (SHIFT << 8);
+		const int k = rate[r >> 4] * pale[p->light] + 128 >> 8;
+		int y0 = cy - r >> 8, y1 = (cy + r - 1 >> 8) + 1, x0 = cx - r >> 8, x1 = cx + r - 1 >> 8, cells;
+		struct am_dot t;
+		n = p->next;
+		if (y1 > till) {
+			if (till < H) { p->next = tri_head[b + 1]; tri_head[b + 1] = p - tris; }
+			y1 = till;
+		}
+		if (y0 < from) y0 = from;
+		if (x0 < -MARGIN) x0 = -MARGIN;
+		if (x1 >= W) x1 = W - 1;
+		if (y0 >= y1 || x0 > x1) continue;
+		t.x = (x0 * 256 + 128 - cx) * k >> 8; t.y = (y0 * 256 + 128 - cy) * k >> 8; t.step = k;
+		t.middle = (128 + (r >> 1)) * p->light >> 8; t.light = p->light;
+		cells = (x1 - x0 >> 3) + 1;
+		for (i = x0 + MARGIN >> 3; i <= x0 + MARGIN + 8 * cells - 1 >> 3; i++) lit_marks[i] = 1;
+		DOT_ROWS(&t, lit + MARGIN + (y0 & BAND_H - 1) * stride + x0, y1 - y0, cells, stride);
+	}
+}
+static Row *lit_row;
+static void (*lit_shapes)(int b);
+static void lit_start(void (*shapes)(int), Row *row)            /* a white picture for tri_put() or dot_put(); in val */
+{
+	int i;
+	lit = (u8 *)val; tris = (Tri *)(lit + 24576); ntri = 0; all_used(); lit_row = row; lit_shapes = shapes;
+	for (i = 0; i < BAND_H * (W + 2 * MARGIN); i++) lit[i] = 255;
+}
+static void light_band(int b)                                   /* the shapes of a band, and out with it */
+{
+	int x, y;
+	lit_shapes(b);
+	for (y = 0; y < BAND_H && b * BAND_H + y < H; y++) {
+		u8 *const p = lit + MARGIN + y * (W + 2 * MARGIN);
+#ifdef __mc68000__
+		if (ammx) am_light(p, lit_marks + MARGIN / 8, draw_line, W / 8); else
+#endif
+		for (x = 0; x < W; x += 2) { draw_line[x >> 1] = grey565(p[x]) << 16 | grey565(p[x + 1]); p[x] = p[x + 1] = 255; }
+		lit_row(b * BAND_H + y, draw_line);
+	}
+	for (x = 0; x < W / 8 + 2; x++) lit_marks[x] = 0;
+}
+static void light_all(void)
+{
+	int b;
+#ifdef BENCH
+	stamp();
+#endif
+	for (b = 0; b * BAND_H < H; b++) light_band(b);
+}
+/* behind the triangles a picture of the usual kind, not only white */
+static void behind_row(int y, const u32 *l)
+{
+	u8 *p = lit + MARGIN + (y & BAND_H - 1) * (W + 2 * MARGIN);
+	int x;
+	for (x = W / 2; x; x--, l++) { *p++ = (*l >> 21 & 63) * 255 / 63; *p++ = (*l >> 5 & 63) * 255 / 63; }
+	if ((y & BAND_H - 1) == BAND_H - 1 || y == H - 1) { for (x = 0; x < W / 8 + 2; x++) lit_marks[x] = 1; light_band(y / BAND_H); }
+}
 /* the many dots of a grid: each gets the moments its own movement needs, small ones fewer: nobody sees the steps */
 typedef struct { u32 ox, oy, xx, xy, yx, yy, s; } Cells;                /* a view by columns and rows, 4096 a pixel; s: a column's width, 256 a pixel */
-typedef struct { View from, to; Cells g[SETS * SETS]; int col, still; } Blur;   /* col: of the first moment; still: there is only that one */
+typedef struct { View from, to; Cells g[SETS * SETS]; int col, still, lit; } Blur;    /* col: of the first moment; still: there is only that one; lit: by dot_put() */
 static void blur_cells(Blur *b, const View *v, int step, float x, float y, float w, float h)    /* x, y: of dot 0, 0 */
 {
 	Cells *g = b->g;
@@ -293,10 +470,14 @@ static void blur_dot(const Blur *b, int c, int r, u32 q)        /* q: the radius
 {
 	enum { LAST = SETS * SETS - 1, FIRST = LAST - 2 * (SETS - 1) };
 	const Cells *g = b->g;
-	const int size_ = q * g->s >> 8, grow = 1509950 / (u32)(size_ + 819);   /* as in disc() */
+	const int size_ = q * g->s >> 8, grow = b->lit ? 0 : 1509950 / (u32)(size_ + 819);   /* as in disc() */
 	int dx, dy, way, e, i;
 	if (size_ < 205) return;
-	if (b->still) { disc_fixed(g->ox + c * g->xx + r * g->yx, g->oy + c * g->xy + r * g->yy, size_ + grow, b->col); return; }
+	if (b->still) {
+		const int x = g->ox + c * g->xx + r * g->yx, y = g->oy + c * g->xy + r * g->yy;
+		if (b->lit) dot_put(x, y, size_ >> FX - 8, 256); else disc_fixed(x, y, size_ + grow, b->col);
+		return;
+	}
 	dx = g[LAST].ox - g[FIRST].ox + c * (g[LAST].xx - g[FIRST].xx) + r * (g[LAST].yx - g[FIRST].yx);
 	dy = g[LAST].oy - g[FIRST].oy + c * (g[LAST].xy - g[FIRST].xy) + r * (g[LAST].yy - g[FIRST].yy);
 	way = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
@@ -304,8 +485,10 @@ static void blur_dot(const Blur *b, int c, int r, u32 q)        /* q: the radius
 	way >>= 11;                                     /* half pixels */
 	e = way < 3 ? 1 : way >= 4 * MOMENTS ? MOMENTS : 1 + (way >> 2) | 1;     /* as enough() */
 	i = (e >> 1) * (e >> 1);
-	for (g += i; e; e--, i++, g++)
-		disc_fixed(g->ox + c * g->xx + r * g->yx, g->oy + c * g->xy + r * g->yy, (q * g->s >> 8) + grow, b->col + i);
+	for (g += i; e; e--, i++, g++) {
+		const int x = g->ox + c * g->xx + r * g->yx, y = g->oy + c * g->xy + r * g->yy, s = q * g->s >> 8;
+		if (b->lit) dot_put(x, y, s >> FX - 8, part[FINE + i]); else disc_fixed(x, y, s + grow, b->col + i);
+	}
 }
 /* the grey picture that the halftone shows: a lit torus, seen from its own camera */
 enum { MAP = 128 };
@@ -449,7 +632,10 @@ static void scene_dots(float t, Row *row)                       /* 26.67 - 31.62
 	View v[SETS * SETS];
 	Blur b;
 	int i, c, r;
-	sets(t, half); b.col = NEG + FINE; b.still = half == 0;
+	const u8 *const map_ = big > 0 ? map_near(t) : 0;
+	if (!rate[0]) { for (i = 0; i < 4096; i++) rate[i] = 65536 / sqrt_(2 * (16 * i + 8)); for (i = 0; i <= 256; i++) pale[i] = 16 * sqrt_(i) + .5f; }
+	lit_start(dot_band, row);
+	sets(t, half); b.still = half == 0; b.lit = 1;
 	b.from = first_cam(when[0]); b.to = first_cam(when[n - 1]);
 	for (i = 0; i < SETS * SETS; i++) v[i] = first_cam(when_of[i]);
 	if (s > 0) {
@@ -467,8 +653,8 @@ static void scene_dots(float t, Row *row)                       /* 26.67 - 31.62
 			blur_dot(&b, c, r, m[x * x + y * y >> 4]);
 		}
 	}
-	if (big > 0) { big_cells(&b, v, 1); halftone(&b, big, map_near(t)); }
-	show(GREY, 1, 1, 1, row);
+	if (big > 0) { big_cells(&b, v, 1); halftone(&b, big, map_); }
+	light_all();
 }
 
 /* ------------------------------------------------------------------ 0:31 lace, cubes, triangles */
@@ -478,7 +664,7 @@ static void scene_lace(float t, Row *row)                       /* 31.62 - 39.26
 	const float s = C(iso_s) + C(iso_beat), wipe = C(iso_wipe);
 	Blur b;
 	colour(WHITE, 0, 256, 0, 0); colour(HIDE, 0, 0, 256, 0);
-	b.from = b.to = v; b.col = WHITE; b.still = 1; big_cells(&b, &v, 0);
+	b.from = b.to = v; b.col = WHITE; b.still = 1; b.lit = 0; big_cells(&b, &v, 0);
 	halftone(&b, s, map_near(t));
 	if (wipe > 0) box(&v, 440.6f * 4.19f, 288.9f * wipe, HIDE);
 	show(MASKED, 1, 0, 0, row);
@@ -746,113 +932,6 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 	}
 }
 
-static int wave_[1025];                                         /* sines, 32768 = 1 */
-INLINE int turned(u32 a) { const int *w = wave_ + (a >> 22); return w[0] + ((w[1] - w[0]) * (int)(a >> 14 & 255) >> 8); }
-/* The sunflower's triangles: small, black, and as black where they overlap. So no edges and no sums over a line: from the distances
-   to its three sides (8.8 fixed point) comes how much of a pixel a triangle covers, 8 pixels at a time, and that goes off a band of
-   brightness, a byte a pixel. It is an edge's width off at the corners only */
-enum { BAND_H = 16, MARGIN = 8, SHIFT = 128, FINE_XY = 5, MAXTRI = 36000 };        /* MARGIN: pixels left and right of the screen; x, y are kept as 1/32, plus SHIFT */
-typedef struct { u16 x, y, r, turn, next, light; } Tri;
-static Tri *tris;
-static int ntri;
-static u16 tri_head[MAXH / BAND_H + 1];
-static u8 *lit;                                                 /* the band */
-static u8 lit_marks[MAXW / 8 + 4] __attribute__((aligned(4)));
-INLINE void tri_put(int x, int y, int r, u32 turn_, int light)  /* the middle, 1 << FX a pixel; r: 256 a pixel */
-{
-	const int top = (y >> 4) - r;
-	Tri *const p = tris + ntri + 1;
-	if (x + (r << 4) < 0 || x - (r << 4) >= W << FX || top >= H << 8 || (y >> 4) + r < 0) return;
-	if (ntri == MAXTRI) { draw_lost++; return; }
-	p->x = (x >> FX - FINE_XY) + (SHIFT << FINE_XY); p->y = (y >> FX - FINE_XY) + (SHIFT << FINE_XY); p->r = r; p->turn = turn_ >> 16; p->light = light;
-	{ u16 *const h = tri_head + (top < 0 ? 0 : top / (256 * BAND_H)); p->next = *h; *h = ++ntri; }
-}
-static void tri_rows(const struct am_tri *t, u8 *p, int rows, int cells, int stride)
-{
-	int x, y, i;
-	for (y = 0; y < rows; y++, p += stride) for (x = 0; x < 8 * cells; x++) {
-		int v = 0;
-		for (i = 0; i < 3; i++) { const s16 d = t->v[i] + x * t->dx[i] + y * t->dy[i], most = i ? t->one : -t->one; v += d < most ? d : most; }
-		v = (s16)v * t->light >> 8; v = p[x] - (v < 0 ? 0 : v > 255 ? 255 : v); p[x] = v < 0 ? 0 : v;
-	}
-}
-#ifdef __mc68000__
-#define TRI_ROWS (ammx ? am_tri : tri_rows)
-#else
-#define TRI_ROWS tri_rows
-#endif
-#define LEAST(a, b, c) ({ const int a_ = a, b_ = b, c_ = c, d_ = a_ < b_ ? a_ : b_; d_ < c_ ? d_ : c_; })
-#define MOST(a, b, c) (-LEAST(-(a), -(b), -(c)))
-static void tri_band(int b)
-{
-	const int stride = W + 2 * MARGIN;
-	/* of the last triangle; the copies of one follow each other. To the corners, 32768 = 1: each looks away from a side; and the box */
-	int ux[3] = { 0 }, uy[3] = { 0 }, left_ = 0, right_ = 0, top = 0, bottom = 0, half = 0, few = 0;
-	u32 was = 0;
-	int n = tri_head[b], i;
-	struct am_tri t = { 0 };
-	tri_head[b] = 0;
-	while (n) {
-		Tri *const p = tris + n;
-		const int r = p->r, cx = (p->x << 8 - FINE_XY) - (SHIFT << 8), cy = (p->y << 8 - FINE_XY) - (SHIFT << 8), next = p->next;
-		int y0, y1, x0, x1, px, py, cells;
-		if (((u32)p->turn << 16 | r) != was) {
-			const u32 a = (u32)p->turn << 16;
-			was = a | r;
-			ux[0] = -turned(a); uy[0] = -turned(a + (1u << 30));
-			ux[1] = -(ux[0] >> 1) - (28378 * uy[0] >> 15); uy[1] = -(uy[0] >> 1) + (28378 * ux[0] >> 15);
-			ux[2] = -ux[0] - ux[1]; uy[2] = -uy[0] - uy[1];
-			left_ = LEAST(ux[0], ux[1], ux[2]) * r >> 15; right_ = MOST(ux[0], ux[1], ux[2]) * r >> 15;
-			top = LEAST(uy[0], uy[1], uy[2]) * r >> 15; bottom = MOST(uy[0], uy[1], uy[2]) * r >> 15;
-			half = (r >> 1) + 2048 / (r + 64) + 128;        /* small ones a little larger: their corners are cut */
-			few = r < 28 << 8 ? 0 : r < 56 << 8 ? 1 : 2;    /* large ones in halves and quarters, to stay within 16 bits */
-			for (i = 0; i < 3; i++) { t.dx[i] = ux[i] + (64 << few) >> 7 + few; t.dy[i] = uy[i] + (64 << few) >> 7 + few; }
-			t.one = 256 >> few;
-		}
-		y0 = cy + top >> 8; y1 = (cy + bottom >> 8) + 1;
-		if (y1 > (b + 1) * BAND_H) {
-			if ((b + 1) * BAND_H < H) { p->next = tri_head[b + 1]; tri_head[b + 1] = n; }
-			y1 = (b + 1) * BAND_H;
-		}
-		n = next;
-		if (y0 < b * BAND_H) y0 = b * BAND_H;
-		x0 = cx + left_ >> 8; x1 = cx + right_ >> 8;
-		if (x0 < -MARGIN) x0 = -MARGIN;
-		if (x1 >= W) x1 = W - 1;
-		if (y0 >= y1 || x0 > x1) continue;
-		px = x0 * 256 + 128 - cx; py = y0 * 256 + 128 - cy;
-		t.v[0] = (px * ux[0] + py * uy[0] >> 15) + half - 512 >> few;
-		t.v[1] = (px * ux[1] + py * uy[1] >> 15) + half >> few;
-		t.v[2] = (px * ux[2] + py * uy[2] >> 15) + half >> few;
-		t.light = p->light << few;
-		cells = (x1 - x0 >> 3) + 1;
-		for (i = x0 + MARGIN >> 3; i <= x0 + MARGIN + 8 * cells - 1 >> 3; i++) lit_marks[i] = 1;
-		TRI_ROWS(&t, lit + MARGIN + (y0 & BAND_H - 1) * stride + x0, y1 - y0, cells, stride);
-	}
-}
-static Row *lit_row;
-static void light_band(int b)                                   /* the triangles of a band, and out with it */
-{
-	int x, y;
-	tri_band(b);
-	for (y = 0; y < BAND_H && b * BAND_H + y < H; y++) {
-		u8 *const p = lit + MARGIN + y * (W + 2 * MARGIN);
-#ifdef __mc68000__
-		if (ammx) am_light(p, lit_marks + MARGIN / 8, draw_line, W / 8); else
-#endif
-		for (x = 0; x < W; x += 2) { draw_line[x >> 1] = grey565(p[x]) << 16 | grey565(p[x + 1]); p[x] = p[x + 1] = 255; }
-		lit_row(b * BAND_H + y, draw_line);
-	}
-	for (x = 0; x < W / 8 + 2; x++) lit_marks[x] = 0;
-}
-/* behind the triangles a picture of the usual kind, not only white */
-static void behind_row(int y, const u32 *l)
-{
-	u8 *p = lit + MARGIN + (y & BAND_H - 1) * (W + 2 * MARGIN);
-	int x;
-	for (x = W / 2; x; x--, l++) { *p++ = (*l >> 21 & 63) * 255 / 63; *p++ = (*l >> 5 & 63) * 255 / 63; }
-	if ((y & BAND_H - 1) == BAND_H - 1 || y == H - 1) { for (x = 0; x < W / 8 + 2; x++) lit_marks[x] = 1; light_band(y / BAND_H); }
-}
 /* 10000 triangles: whole numbers only, floats are slow in a row. A place is X, Y: 51200 = 147.7 of the original's units, 100 square
    roots; an angle is a u32, 2^32 a turn; a size is 256 a pixel */
 enum { ROOT = 512, SPAN = 100 * ROOT, TURNS = 1216, ALL = 10003 };
@@ -891,8 +970,7 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 			turn_a[i] = from - map[i] * by; turn_r[i] = size;
 		}
 	}
-	lit = (u8 *)val; tris = (Tri *)(lit + 24576); ntri = 0; all_used(); lit_row = row;
-	for (i = 0; i < BAND_H * (W + 2 * MARGIN); i++) lit[i] = 255;
+	lit_start(tri_band, row);
 	for (k = 3; k < end; k++) {
 		const int r = root[k], X = x * r >> 15, Y = y * r >> 15, sx = X * px_mid >> 8, sy = Y * px_mid >> 8;
 		int mu, mw, size_, e, n_, px, py;
@@ -915,10 +993,7 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 	}
 	if (2 * tri * big < 100 && zoom < .5f) {        /* the one in the middle, among the others while it is small */
 		if (tri > 0) for (i = 0; i < n; i++) tri_put(W / 2 << FX, H / 2 << FX, 2 * tri * 256 * H / 2 * COT / -cv(&sf_z, when[i]), 0, part[WHITE + i]);
-#ifdef BENCH
-		stamp();
-#endif
-		for (i = 0; i * BAND_H < H; i++) light_band(i);
+		light_all();
 	} else {
 		for (i = 0; i < n; i++) { const View o = view(-cv(&sf_z, when[i]), 0, 0, 0); ngon(&o, 3, 2 * tri, BLACK + i); }
 		show(GREY, 1, 1, 1, behind_row);
