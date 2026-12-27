@@ -236,10 +236,12 @@ INLINE void band_of(int b, int k0, int k1)
 		COUNT(0);
 		if (r->col & DISC) {
 			/* rows from chord to chord; a cut at the middle, the widest place */
-			const float inv = 16.f / (r->dx >> (FX - 4));
-			const int R = r->dx;
+			const int R = r->dx, R16 = R >> FX - 4, little = R16 < 256;     /* most are little: whole numbers will do */
+			const float inv = little ? 0 : 16.f / R16;
+			const int inv2 = little ? (256 << 16) / (R16 * R16 | !R16) : 0;
 			int w;
-			#define CHORD(y) ({ const int d_ = ((y) - r->y1); const float q_ = d_ * inv; const int i_ = (int)(q_ * q_); i_ >= 256 ? 0 : (int)((R >> 4) * circle[i_] >> 11); })
+			#define CHORD(y) ({ const int d_ = (y) - r->y1; const float q_ = little ? 0 : d_ * inv; \
+				const int i_ = little ? (int)((u32)(d_ * d_) * inv2 >> 16) : (int)(q_ * q_); i_ >= 256 ? 0 : (int)((R >> 4) * circle[i_] >> 11); })
 			w = CHORD(y);
 			COUNT(1);
 			while (y < till) {
