@@ -155,19 +155,21 @@ void disc(float x, float y, float r, int col)
 	r += .09f / (r + .2f);          /* a disc of few rows loses a little of its area at the chords */
 	disc_fixed((int)(x * (1 << FX)), (int)(y * (1 << FX)), (int)(r * (1 << FX)), col);
 }
+/* the records' numbers end somewhere: a polygon instead. A function of its own, so that small discs need not save the FPU's registers */
+static __attribute__((noinline)) void big_disc(int x, int y, int r, int col)
+{
+	static V2 p[96];
+	const float k = r * (1.0004f / (1 << FX));
+	int i;
+	for (i = 0; i < 96; i++) { p[i].x = x * (1.f / (1 << FX)) + k * cos_(i * (2 * PI / 96)); p[i].y = y * (1.f / (1 << FX)) + k * sin_(i * (2 * PI / 96)); }
+	poly(p, 96, col);
+}
 void disc_fixed(int x, int y, int r, int col)
 {
 	int y0;
 	Rec *d;
 	if (x - r >= W << FX || x + r <= 0 || y - r >= low << FX || y + r <= 0) return;
-	if (r > 250 << FX) {            /* the records' numbers end somewhere: a polygon instead */
-		static V2 p[96];
-		const float k = r * (1.0004f / (1 << FX));
-		int i;
-		for (i = 0; i < 96; i++) { p[i].x = x * (1.f / (1 << FX)) + k * cos_(i * (2 * PI / 96)); p[i].y = y * (1.f / (1 << FX)) + k * sin_(i * (2 * PI / 96)); }
-		poly(p, 96, col);
-		return;
-	}
+	if (r > 250 << FX) { big_disc(x, y, r, col); return; }
 	y0 = y <= r ? 0 : y - r >> FX - 4;
 	if (!(d = new_rec(y0))) return;
 	d->x = x; d->dx = r; d->y0 = y0; d->y1 = y + (1 << FX - 5) >> FX - 4; d->col = 2 * (col & 63) + (col >> 6) | DISC;
@@ -229,6 +231,8 @@ INLINE void band_of(int b, int k0, int k1)
 		const Px *c = pal + (r->col & ~DISC);
 		const int one = only[(r->col & ~DISC) >> 1];
 		int y = r->y0;
+		Px *q = band + (y >> 4 & bm) * stride;  /* the row */
+		u8 *m = dirty[y >> 4 & bm];
 		COUNT(0);
 		if (r->col & DISC) {
 			/* rows from chord to chord; a cut at the middle, the widest place */
@@ -243,9 +247,10 @@ INLINE void band_of(int b, int k0, int k1)
 				if (y < r->y1 && y + h > r->y1) h = r->y1 - y;
 				if (y + h > till) h = till - y;
 				nw = CHORD(y + h);
-				PUT(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], r->x - w, r->x - nw, h, c);
-				PUT(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], r->x + w, r->x + nw, h, (const Px *)((const char *)pal + (((const char *)c - (const char *)pal) ^ sizeof(Px))));
+				PUT(q, m, r->x - w, r->x - nw, h, c);
+				PUT(q, m, r->x + w, r->x + nw, h, (const Px *)((const char *)pal + (((const char *)c - (const char *)pal) ^ sizeof(Px))));
 				y += h; w = nw;
+				if (!(y & 15)) { q += stride; m += sizeof dirty[0]; }
 			}
 		} else {
 			int x = r->x;
@@ -256,18 +261,18 @@ INLINE void band_of(int b, int k0, int k1)
 					struct am_edge e;
 					e.n = till - y >> 4; nx = x + e.n * r->dx;
 					if (x >= 0 && nx >= 0 && x < W << FX && nx < W << FX) {
-						e.p = band + (y >> 4 & bm) * stride; e.m = dirty[y >> 4 & bm]; e.x = x; e.dx = r->dx; e.c = c;
+						e.p = q; e.m = m; e.x = x; e.dx = r->dx; e.c = c;
 						e.step = r->dx ? (16u << 20) / (u32)(r->dx < 0 ? -r->dx : r->dx) : 0; e.stride = stride * 8;
 						am_edge(&e);
-						y += e.n * 16; x = nx;
+						y += e.n * 16; x = nx; q += e.n * stride; m += e.n * sizeof dirty[0];
 						continue;
 					}
 				}
 #endif
 				if (y + h > till) h = till - y;
 				nx = x + (h == 16 ? r->dx : (r->dx >> 4) * h);
-				PUT(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], x, nx, h, c);
-				y += h; x = nx;
+				PUT(q, m, x, nx, h, c);
+				y += h; x = nx; q += stride; m += sizeof dirty[0];
 			}
 			r->x = x;
 		}
