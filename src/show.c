@@ -661,7 +661,7 @@ enum { MAJ = 72, MIN = 36 };
 static float sn[MAJ + 1], cs[MAJ + 1];                          /* a turn; MIN is half of MAJ */
 static void scene_torus(float t, Row *row)                      /* 89.65 - 106.46: stripes by the distance from the camera */
 {
-	static Corner g[2][MIN + 1];
+	static Corner g[2][2][MIN + 1];                         /* the last two circles of each half */
 	u32 *const line = draw_line;
 	const float zcam = C(zt_z), mix = C(zt_mix), major = .02f + 1.31f * mix, minor = 1.614f - 1.07f * mix, tri = 1.0f * C(zt_tri);
 	const float per = 1 / .2042f, off = (C(zt_off) + 1 / 4096.f) * per;     /* stripes */
@@ -673,13 +673,14 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 		Pair *q = (Pair *)(val + y * W + used_x0);
 		for (i = used_x1 - used_x0 >> 3; i; i--) { *q++ = ~(u32)TWO; *q++ = ~(u32)TWO; *q++ = ~(u32)TWO; *q++ = ~(u32)TWO; }
 	}
-	/* seen from anywhere, a slice of the torus can only be hidden by slices nearer to the camera's side: from the far one on, both ways round */
+	/* seen from anywhere, a slice of the torus can only be hidden by slices nearer to the camera's side: from the far one on,
+	   both ways round in turns: the halves meet at a slice's edge, not right behind each other, so the near slices must come last */
 	far_ = round_(atan2_(m.x.z, m.y.z) * (MAJ / (2 * PI))) + (zo < 0 ? MAJ / 2 : MAJ);
-	for (side = -1; side <= 1; side += 2) for (k = 0; k <= MAJ / 2; k++) {
+	for (k = 0; k <= MAJ / 2; k++) for (side = -1; side <= 1; side += 2) {
 		const int at_ = (far_ + side * k + MAJ) % MAJ;
 		const float sa = sn[at_], ca = cs[at_];
 		const V3 e = { sa * m.x.x + ca * m.y.x, sa * m.x.y + ca * m.y.y, sa * m.x.z + ca * m.y.z };     /* from the middle outwards */
-		Corner *const q = g[k & 1], *const hi = side > 0 ? q : g[~k & 1], *const lo = side > 0 ? g[~k & 1] : q;
+		Corner *const q = g[side > 0][k & 1], *const was_ = g[side > 0][~k & 1], *const hi = side > 0 ? q : was_, *const lo = side > 0 ? was_ : q;
 		for (j = 0; j <= MIN; j++) {
 			const float rad = maxf(0, major + minor * sn[2 * j]), up = minor * cs[2 * j];   /* what is beyond the axis is inside */
 			const float pz = zo + rad * e.z + up * m.z.z, z = maxf(pz, .15f), f = H / 2 * COT / z;
