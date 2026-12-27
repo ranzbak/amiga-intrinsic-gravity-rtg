@@ -25,10 +25,15 @@ used an inverting blend, or a curve for each colour.
 
 - Edges hang in lists by bands of 4 lines (2 with HIRES), so that the sums of a band stay in the data cache.
 - A mark for each 8 pixels tells where something was added. Between marks the colour is constant.
-- Grids of thousands of dots are worked out in fixed point (`blur_cells()`, `blur_dot()` in `src/show.c`).
+- What there are thousands of is worked out in fixed point: grids of dots (`blur_cells()`, `blur_dot()` in `src/show.c`), the
+  sunflower's triangles (`poly_fixed()`). Floats in a row make this core wait for each result.
+- The stripes are the same turned half round, so half the picture is drawn and the other half is its mirror (`draw_half()`).
+- The two toruses leave out the triangles that face away.
 - The part of an edge left of the screen costs nothing a line: only its sum matters (`left_of()`).
 - `src/copy.h`: blocks of 8 pixels in one colour that the screen shows already
   are not written to the card again.
+- Without AMMX the loops in C add up only the channels that the mode, or the shape's colour, uses, and work out a colour only where
+  the sum changes.
 - `src/ammx.S` has the same loops as the C code, bit for bit. `tools/bench` checks that (below).
 
 ## The music (`music/mkmod.py`, `src/player.c`)
@@ -53,6 +58,11 @@ compares the player with libopenmpt.
     tools/bench/bench.sh SIMULATOR 13,60            # clocks for the pictures at 13 and 60 seconds
     tools/bench/bench.sh SIMULATOR 13 -DHIRES=1     # at 1280x720
     tools/bench/bench.sh SIMULATOR 13,44 -DCHECK    # the AMMX loops against those in C: c0000000 = no difference
+    tools/bench/bench.sh SIMULATOR -1,-2            # the start card, the end card
     PROFILE=1 tools/bench/bench.sh SIMULATOR 13     # where the clocks go
+    IRQ=1 SEED=2 tools/bench/bench.sh SIMULATOR 13 -DCHECK    # with interrupts at random; OFF=8 moves the code by 8 bytes
 
 The head of `bench.sh` tells how to build the simulator.
+
+`make build/Steps` makes a program for the Amiga that runs each AMMX instruction and loop by itself, tells its name before it starts (in the
+shell and on the serial port) and compares the result with the simulated core's (`tools/bench/steps_expected.h`). `Steps 12` starts at step 12.
