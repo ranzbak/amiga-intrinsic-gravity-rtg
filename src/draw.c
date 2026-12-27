@@ -7,11 +7,11 @@ void stamp(void);
 /* A record is an edge, or a disc (col & DISC). It hangs in the list of the band where it starts, and moves on to the
    next band with what is left of it. */
 typedef struct { int x, dx; s16 y0, y1; u16 next, col; } Rec;   /* x: 1/4096 pixel, dx: a row; y: 1/16 row; disc: dx its radius, y1 its middle */
-enum { DISC = 0x8000, FX = 12, NCOL = 64 };
+enum { DISC = 0x8000, NCOL = 64 };
 
 int W, H;
-static int bs;                          /* a band is 1 << bs lines: what fits the data cache, 41 KB */
-void draw_size(int w, int h) { W = w; H = h; bs = h & 7 || w > 640 ? 2 : 3; }
+static int bs;                          /* a band is 1 << bs lines: 21 KB, to fit the data cache beside the rest */
+void draw_size(int w, int h) { W = w; H = h; bs = w > MAXW / 2 ? 1 : 2; }
 u16 curve[1024][2][4] __attribute__((aligned(16)));
 int ammx;                               /* 1: the loops in AMMX */
 int draw_lost;
@@ -25,7 +25,7 @@ static Rec *rec;
 u32 *draw_line;                         /* a line of the picture, on a multiple of 16: Amiga static data are not */
 static Px *band;                        /* a band's lines of sums, all zero between uses */
 static u8 dirty[BAND][STRIDE / 8 + 3] __attribute__((aligned(4)));  /* a byte for each 8 pixels: something was added there */
-static u16 head[MAXH / 4 + 1];
+static u16 head[MAXH / 2 + 1];
 static int nrec;
 static Px pal[NCOL * 2];                /* a colour, and the same negative */
 
@@ -110,24 +110,26 @@ void poly(const V2 *p, int n, int col)
 }
 void disc(float x, float y, float r, int col)
 {
+	if (r < .05f || x - r >= W || x + r <= 0 || y - r >= H || y + r <= 0) return;
+	r += .09f / (r + .2f);          /* a disc of few rows loses a little of its area at the chords */
+	disc_fixed((int)(x * (1 << FX)), (int)(y * (1 << FX)), (int)(r * (1 << FX)), col);
+}
+void disc_fixed(int x, int y, int r, int col)
+{
 	int y0;
 	Rec *d;
-	if (r < .05f) return;
-	r += .09f / (r + .2f);          /* a disc of few rows loses a little of its area at the chords */
-	if (x - r >= W || x + r <= 0 || y - r >= H || y + r <= 0) {
-		return;
-	}
-	if (r > 250) {                  /* the records' numbers end somewhere: a polygon instead */
+	if (x - r >= W << FX || x + r <= 0 || y - r >= H << FX || y + r <= 0) return;
+	if (r > 250 << FX) {            /* the records' numbers end somewhere: a polygon instead */
 		static V2 p[96];
+		const float k = r * (1.0004f / (1 << FX));
 		int i;
-		for (i = 0; i < 96; i++) { p[i].x = x + r * 1.0004f * cos_(i * (2 * PI / 96)); p[i].y = y + r * 1.0004f * sin_(i * (2 * PI / 96)); }
+		for (i = 0; i < 96; i++) { p[i].x = x * (1.f / (1 << FX)) + k * cos_(i * (2 * PI / 96)); p[i].y = y * (1.f / (1 << FX)) + k * sin_(i * (2 * PI / 96)); }
 		poly(p, 96, col);
 		return;
 	}
-	y0 = (int)((y - r) * 16);
-	if (!(d = new_rec(y0 < 0 ? 0 : y0))) return;
-	d->x = (int)(x * (1 << FX)); d->dx = (int)(r * (1 << FX));
-	d->y0 = y0 < 0 ? 0 : y0; d->y1 = round_(y * 16); d->col = 2 * (col & 63) + (col >> 6) | DISC;
+	y0 = y <= r ? 0 : y - r >> FX - 4;
+	if (!(d = new_rec(y0))) return;
+	d->x = x; d->dx = r; d->y0 = y0; d->y1 = y + (1 << FX - 5) >> FX - 4; d->col = 2 * (col & 63) + (col >> 6) | DISC;
 }
 
 /* ------------------------------------------------------------------ the loops, in C */

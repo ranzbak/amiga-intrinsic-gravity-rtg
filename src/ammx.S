@@ -299,9 +299,11 @@ am_put:
 	spread	0,1,E(8)
 	spread	2,3,E(9)
 	spread	4,5,E(10)
+	am	PACK3216,E(8),E(8),E(9)
 	spread	6,7,E(11)
-	amm	PACK3216,AP(2),E(8),E(9)
-	amm	PACK3216,AP(2),E(10),E(11)
+	am	PACK3216,E(9),E(10),E(11)
+	amm	STORE,AP(2),E(8),0
+	amm	STORE,AP(2),E(9),0
 	dbra	%d1,1b
 	bra	9f
 4:	vperm	0x0101,0x0101,E(15),E(15),E(16) /* nothing changes: this colour until the next mark */

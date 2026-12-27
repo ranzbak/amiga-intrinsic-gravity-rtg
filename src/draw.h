@@ -17,7 +17,7 @@ typedef union { s16 c[4]; u32 l[2]; } Px;
 
 extern int W, H;               /* the picture: 640 x 360, or 1280 x 720 */
 void draw_size(int w, int h);
-enum { MAXW = 1280, MAXH = 720, STRIDE = MAXW + 8, BAND = 8, MAXREC = 60000 };
+enum { MAXW = 1280, MAXH = 720, STRIDE = MAXW + 8, BAND = 4, FX = 12, MAXREC = 60000 };
 
 /* how a sum becomes a colour */
 enum { GREY,                   /* r, clamped to 0..1 */
@@ -37,6 +37,7 @@ void colour(int n, int a, int r, int g, int b);         /* colour n < 64; 256 = 
 #define NEG 64                  /* col + NEG: takes the colour away */
 void poly(const V2 *p, int n, int col);                 /* clockwise on the screen adds, the other way round subtracts */
 void disc(float x, float y, float r, int col);
+void disc_fixed(int x, int y, int r, int col);  /* in 1 << FX; the caller adds to r what disc() adds */
 typedef void Row(int y, const u32 *rgb565);             /* a finished line, W pixels */
 void draw_all(int mode, const Px *bg, Row *row);        /* bg: the sum at the left of each line, 4096 = 1.0 */
 extern int draw_lost;           /* shapes that did not fit in the list */

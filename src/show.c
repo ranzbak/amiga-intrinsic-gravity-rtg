@@ -113,7 +113,7 @@ static void copies(float *at_, int slot, int n, float t, float half)    /* n mom
 		was = v;
 	}
 }
-INLINE int enough(float pixels) { return pixels < 1.5f ? 1 : pixels > 2 * MOMENTS ? MOMENTS : 1 + (int)(pixels / 2) | 1; }     /* 1, 3 .. 9 */
+INLINE int enough(float pixels) { return pixels < 1.5f ? 1 : pixels >= 2 * MOMENTS ? MOMENTS : 1 + (int)(pixels / 2) | 1; }     /* 1, 3 .. 9 */
 static int moments(float t, float half, float pixels)           /* pixels: how far things move from -half to half */
 {
 	const int n = enough(pixels);
@@ -214,7 +214,19 @@ static s16 *near, *val;                                         /* MW x MH each 
 static void clear(s16 *p, int n) { u32 *q = (u32 *)p; for (n /= 8; n; n--) { *q++ = 0; *q++ = 0; *q++ = 0; *q++ = 0; } }
 
 /* the many dots of a grid: each gets the moments its own movement needs, small ones fewer: nobody sees the steps */
-typedef struct { View from, to, v[SETS * SETS]; int col; } Blur;       /* col: of the first moment */
+typedef struct { u32 ox, oy, xx, xy, yx, yy, s; } Cells;                /* a view by columns and rows, 4096 a pixel; s: a column's width, 256 a pixel */
+typedef struct { View from, to; Cells g[SETS * SETS]; int col; } Blur;  /* col: of the first moment */
+static void blur_cells(Blur *b, const View *v, int step, float x, float y, float w, float h)    /* x, y: of dot 0, 0 */
+{
+	Cells *g = b->g;
+	int i;
+	for (i = 0; i < SETS * SETS; i++, g++, v += step) {
+		const V2 o = at(v, x, y);
+		g->ox = (int)(o.x * 4096); g->oy = (int)(o.y * 4096);
+		g->xx = (int)(v->xx * w * 4096); g->xy = (int)(v->xy * w * 4096); g->yx = (int)(v->yx * h * 4096); g->yy = (int)(v->yy * h * 4096);
+		g->s = size(v) * w * 256;
+	}
+}
 static Range blur_range(const Blur *b, float cols, float rows, float w, float h, float margin)
 {
 	Range g = range(&b->from, cols, rows, w, h, margin);
@@ -225,12 +237,21 @@ static Range blur_range(const Blur *b, float cols, float rows, float w, float h,
 	if (o.c1 > g.c1) g.c1 = o.c1;
 	return g;
 }
-static void blur_dot(const Blur *b, float x, float y, float radius)
+static void blur_dot(const Blur *b, int c, int r, float radius) /* radius: 1 = the width of a column, 8 at most */
 {
-	const V2 p = at(&b->from, x, y), q = at(&b->to, x, y);
-	const float r = radius * size(b->v);
-	int e = enough(minf(fabs_(p.x - q.x) + fabs_(p.y - q.y), 1.5f * r)), i = (e >> 1) * (e >> 1);
-	for (; e; e--, i++) { const V2 o = at(b->v + i, x, y); disc(o.x, o.y, radius * size(b->v + i), b->col + i); }
+	enum { LAST = SETS * SETS - 1, FIRST = LAST - 2 * (SETS - 1) };
+	const Cells *g = b->g;
+	const u32 q = radius * 1024 + .5f;
+	const int size_ = q * g->s >> 6, grow = 1509950 / (u32)(size_ + 819);   /* as in disc() */
+	const int dx = g[LAST].ox - g[FIRST].ox + c * (g[LAST].xx - g[FIRST].xx) + r * (g[LAST].yx - g[FIRST].yx);
+	const int dy = g[LAST].oy - g[FIRST].oy + c * (g[LAST].xy - g[FIRST].xy) + r * (g[LAST].yy - g[FIRST].yy);
+	int way = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy), e, i;
+	if (way > size_ + (size_ >> 1)) way = size_ + (size_ >> 1);
+	way >>= 11;                                     /* half pixels */
+	e = way < 3 ? 1 : way >= 4 * MOMENTS ? MOMENTS : 1 + (way >> 2) | 1;     /* as enough() */
+	i = (e >> 1) * (e >> 1);
+	if (size_ >= 205) for (g += i; e; e--, i++, g++)
+		disc_fixed(g->ox + c * g->xx + r * g->yx, g->oy + c * g->xy + r * g->yy, (q * g->s >> 6) + grow, b->col + i);
 }
 /* the grey picture that the halftone shows: a lit torus, seen from its own camera */
 enum { MAP = 128 };
@@ -262,14 +283,18 @@ static void torus_map(float t)
 	}
 }
 /* the big halftone: dots of 9.5 or more, less where the torus is light */
+#define COLS 170.9f
+#define ROWS 99.f
+#define COL_W 20.15f
+#define ROW_H 34.83f
+static void big_cells(Blur *b, const View *v, int step) { blur_cells(b, v, step, (.5f - COLS / 2) * COL_W, (.5f - ROWS / 2) * ROW_H, COL_W, ROW_H); }
 static void halftone(const Blur *b, float sx)
 {
-	const float cols = 170.9f, rows = 99, margin = 2 * sx + 1;
-	const Range g = blur_range(b, cols, rows, 20.15f, 34.83f, margin);
+	const Range g = blur_range(b, COLS, ROWS, COL_W, ROW_H, 2 * sx + 1);
 	int c, r;
 	for (r = g.r0; r <= g.r1; r++) for (c = g.c0 + ((g.c0 ^ r) & 1); c <= g.c1; c += 2) {
-		const float x = (c - cols / 2 + .5f) * 20.15f, y = (r - rows / 2 + .5f) * 34.83f;
-		const float mx = MAP / 2 - .5f + x * (MAP / (170.9f * 20.15f)), my = MAP / 2 - .5f - y * (MAP / (99 * 34.83f));
+		const float x = (c - COLS / 2 + .5f) * COL_W, y = (r - ROWS / 2 + .5f) * ROW_H;
+		const float mx = MAP / 2 - .5f + x * (MAP / (COLS * COL_W)), my = MAP / 2 - .5f - y * (MAP / (ROWS * ROW_H));
 		const int ix = mx, iy = my;
 		float s = 0;
 		if (mx > 0 && my > 0 && ix < MAP - 1 && iy < MAP - 1) {
@@ -278,7 +303,7 @@ static void halftone(const Blur *b, float sx)
 			s = ((q[0] * (1 - fx) + q[1] * fx) * (1 - fy) + (q[MAP] * (1 - fx) + q[MAP + 1] * fx) * fy) * (1 / 4096.f);
 		}
 		s = 2 * sx * (1 - s);
-		if (s > 0) blur_dot(b, x, y, s);
+		if (s > 0) blur_dot(b, c, r, s * (1 / COL_W));
 	}
 }
 
@@ -352,22 +377,29 @@ static void scene_dots(float t, Row *row)                       /* 26.67 - 31.62
 	const float half = t < 30.87f ? .035f : 0;              /* the original's blur stops there */
 	const int n = cam_moments(t, half);
 	const float s = 2 * C(rd_s), d = C(rd_d), ga = C(rd_ga), gb = C(rd_gb), radius = C(rd_blob), feather = C(rd_feather), big = C(ht_s0x);
+	View v[SETS * SETS];
 	Blur b;
 	int i, c, r;
 	sets(t, half); b.col = NEG + FINE;
 	b.from = first_cam(when[0]); b.to = first_cam(when[n - 1]);
-	for (i = 0; i < SETS * SETS; i++) b.v[i] = first_cam(when_of[i]);
+	for (i = 0; i < SETS * SETS; i++) v[i] = first_cam(when_of[i]);
 	if (s > 0) {
+		static float m[2 * 99 * 99 / 16 + 1];           /* a dot's size, by the square of its distance to the middle */
 		const Range g = blur_range(&b, 100, 100, 1, 1, 1);
-		for (r = g.r0; r <= g.r1; r++) for (c = g.c0; c <= g.c1; c++) {
-			const float x = c - 49.5f, y = r - 49.5f, q = sqrt_(x * x + y * y) * .02f;
-			float m = .2941f * blob(x * .01f, y * .01f, radius, feather), a = 0;
+		for (i = 0; i < 2 * 99 * 99 / 16 + 1; i++) {
+			const float far_ = sqrt_(4 * i + 2) * .01f, q = 2 * far_;
+			float a = 0;
 			if (q < ga) a = q / ga; else if (q < ga + gb) a = 1 - (q - ga) / gb;
-			m = 1 - d * m * (1 - a);
-			if (m > 0) blur_dot(&b, x + .25f, y + .25f, s * m);
+			m[i] = s * (1 - d * .2941f * blob(far_, 0, radius, feather) * (1 - a));
+		}
+		blur_cells(&b, v, 1, -49.25f, -49.25f, 1, 1);
+		for (r = g.r0; r <= g.r1; r++) for (c = g.c0; c <= g.c1; c++) {
+			const int x = 2 * c - 99, y = 2 * r - 99;
+			const float size_ = m[x * x + y * y >> 4];
+			if (size_ > 0) blur_dot(&b, c, r, size_);
 		}
 	}
-	if (big > 0) { torus_map(t); halftone(&b, big); }
+	if (big > 0) { torus_map(t); big_cells(&b, v, 1); halftone(&b, big); }
 	show(GREY, 1, 1, 1, row);
 }
 
@@ -379,7 +411,7 @@ static void scene_lace(float t, Row *row)                       /* 31.62 - 39.26
 	Blur b;
 	torus_map(t);
 	colour(WHITE, 0, 256, 0, 0); colour(HIDE, 0, 0, 256, 0);
-	b.from = b.to = b.v[0] = v; b.col = WHITE;
+	b.from = b.to = v; b.col = WHITE; big_cells(&b, &v, 0);
 	halftone(&b, s);
 	if (wipe > 0) box(&v, 440.6f * 4.19f, 288.9f * wipe, HIDE);
 	show(MASKED, 1, 0, 0, row);
