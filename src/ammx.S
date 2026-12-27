@@ -423,21 +423,55 @@ am_layers:
 	am	PMAXSW,E(1),E(0),E(8)
 	am	PMUL88,E(6),E(8),E(8)
 	.endm
-	.macro	p_index                         /* times a, folded */
-	fold	E(0),E(9)
+	.macro	p_index                         /* a, folded, goes along in the first word */
 	am	PMAXSW,E(1),E(0),E(8)
-	vperm	0x0101,0x0101,E(9),E(9),E(9)
-	am	PMUL88,E(10),E(9),E(9)
-	am	PMUL88,E(9),E(8),E(8)
+	fold	E(0),E(9)
+	vperm	0x01ab,0xcdef,E(9),E(8),E(8)
+	am	PMUL88,E(6),E(8),E(8)
 	.endm
-	.macro	lookup how,an,to
-	\how
-	am	PAND,E(7),E(8),0
-	vperm	0x0123,0x0123,0,0,1
+	.macro	tables an,to
 	move.w	(\an,%d1.w),\to
 	or.w	4(\an,%d0.w),\to
 	swap	%d0
 	or.w	2(\an,%d0.w),\to
+	.endm
+	.macro	c_edge an,to,n
+	.endm
+	.macro	p_edge an,to,n                  /* not all shown: the pixel times a, 32 = 1. Before the tables it would harden the edges */
+	cmp.l	#2048<<16,%d1
+	bcs	.Lpart\n
+	.subsection 1
+.Lpart\n:
+	swap	%d1
+	add.w	#32,%d1
+	lsr.w	#6,%d1
+	beq.s	7f
+	swap	%d1
+	tables	\an,\to
+	swap	%d1
+	move.w	\to,%d0
+	and.l	#63,%d1
+	swap	%d0
+	move.w	\to,%d0
+	and.l	#0x07e0f81f,%d0
+	mulu.l	%d1,%d0
+	lsr.l	#5,%d0
+	and.l	#0x07e0f81f,%d0
+	move.w	%d0,\to
+	swap	%d0
+	or.w	%d0,\to
+	bra	.Lwhole\n
+7:	clr.w	\to
+	bra	.Lwhole\n
+	.previous
+	.endm
+	.macro	lookup how,an,to
+	\how\()_index
+	am	PAND,E(7),E(8),0
+	vperm	0x0123,0x0123,0,0,1
+	\how\()_edge \an,\to,\@
+	tables	\an,\to
+.Lwhole\@:
 	.endm
 	.macro	all_shown
 	.endm
@@ -508,7 +542,7 @@ am_layers:
 	.endm
 	.balignw 16,0x4e71
 am_curves:
-	colours	c_index,all_shown
+	colours	c,all_shown
 	.balignw 16,0x4e71
 am_poster:
-	colours	p_index,all_hidden
+	colours	p,all_hidden
