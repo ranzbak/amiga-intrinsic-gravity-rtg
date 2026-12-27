@@ -187,6 +187,7 @@ static M34 look(V3 e, V3 a)                                     /* the camera at
 	return m;
 }
 typedef struct { float x, y, z, v; } Corner;
+typedef struct { int x, y, z, v; } Spot;                        /* x, y: 256 a pixel, z, v: 65536 = 1 */
 /* The striped torus. A pixel is looked up by its place in a stripe, of 1024, and by how many stripes the distance changes over a pixel.
    All these colours have the lowest bit of green, INSIDE, but the background lacks it */
 enum { INSIDE = 0x20, TWO = INSIDE * 0x10001, STEEP = 64, FINE_STEPS = 1024 };
@@ -248,7 +249,8 @@ INLINE void solid(s16 *near, s16 *val, int w, int h, const Corner *a, const Corn
 		if (part) SIDE(q, dq, b, c) else SIDE(q, dq, a, b)
 		for (; y < end; y++, p = (u32)p + dp, q = (u32)q + dq, z0 += dzy, v0 += dvy, n += near ? w : 0, o += w) {
 			const int l = d > 0 ? p : q, r = d > 0 ? q : p;
-			int x = l + 32768 >> 16, x1 = r + 32768 >> 16;
+			const int more = near ? 0 : 1024;       /* the small ones beside it round otherwise: no gaps */
+			int x = l + 32768 - more >> 16, x1 = r + 32768 + more >> 16;
 			u32 z, v;
 			s16 *i, *j;
 			if (x < 0) x = 0; if (x1 > w) x1 = w;
@@ -264,6 +266,59 @@ static s16 *near, *val;                                         /* MAP x MAP; va
 static int used_x0, used_x1, used_y0, used_y1;                  /* where val is not the torus' background */
 static void all_used(void) { used_x0 = used_y0 = 0; used_x1 = W; used_y1 = H; }
 static void clear(s16 *p, int n) { u32 *q = (u32 *)p; for (n /= 8; n; n--) { *q++ = 0; *q++ = 0; *q++ = 0; *q++ = 0; } }
+
+/* solid() of the striped torus for a small triangle, in whole numbers but for the slope of v: thousands of them in a picture */
+static void stripe(const Spot *a, const Spot *b, const Spot *c)
+{
+	enum { LARGE = 64 << 8 };
+	const Spot *t;
+	int bx = b->x - a->x, by = b->y - a->y, cx = c->x - a->x, cy = c->y - a->y;
+	int d, y, y1, mid, part, p, q, dp, dq, vb, vc, dv, dvy, x0, slope;
+	const u16 *tab;
+	u32 v0;
+	s16 *o;
+	float k;
+	#define FAR_(n) ((u32)((n) + LARGE) >= 2 * LARGE)
+	if (FAR_(bx) | FAR_(by) | FAR_(cx) | FAR_(cy)) {
+		const Corner f[3] = { { a->x / 256.f, a->y / 256.f, 0, a->v / 65536.f }, { b->x / 256.f, b->y / 256.f, 0, b->v / 65536.f }, { c->x / 256.f, c->y / 256.f, 0, c->v / 65536.f } };
+		solid(0, val, W, H, f, f + 1, f + 2); return;
+	}
+	d = bx * cy - cx * by;
+	if (d > -65) return;
+	if (a->y > b->y) { t = a; a = b; b = t; d = -d; }
+	if (b->y > c->y) { t = b; b = c; c = t; d = -d; }
+	if (a->y > b->y) { t = a; a = b; b = t; d = -d; }
+	y = a->y < 0 ? 0 : a->y + 128 >> 8; y1 = c->y > H << 8 ? H : c->y + 128 >> 8;
+	if (y >= y1) return;
+	bx = b->x - a->x; by = b->y - a->y; cx = c->x - a->x; cy = c->y - a->y;
+	vb = b->v - a->v >> 4; vc = c->v - a->v >> 4;
+	k = (float)(1 << 20) / d;                                               /* v a pixel, 2^24 = 1 */
+	dv = (int)((vb * cy - vc * by) * k); dvy = (int)((vc * bx - vb * cx) * k);
+	slope = ((dv < 0 ? 0u - dv : dv) >> 1) + ((dvy < 0 ? 0u - dvy : dvy) >> 1) >> 13;    /* a sliver's slope can be the largest there is */
+	tab = shade[steep[slope > FINE_STEPS ? FINE_STEPS : slope]];
+	x0 = a->x >> 8;
+	v0 = ((u32)a->v << 16) + (u32)dv * (x0 * 256 + 128 - a->x) + (u32)dvy * (y * 256 + 128 - a->y);
+	dv = (u32)dv << 8; dvy = (u32)dvy << 8;                                 /* 2^32 = 1: whole stripes drop out */
+	/* a side's place at the middle of row y, and its step, 65536 a pixel */
+	#define SIDE_(x_, dx_, p, q) { const int k_ = ((q)->x - (p)->x) * 32768 / ((q)->y - (p)->y); dx_ = 2 * k_; x_ = (p)->x * 256 + ((y * 256 + 128 - (p)->y) * k_ >> 7); }
+	SIDE_(p, dp, a, c)
+	mid = b->y + 128 >> 8; if (mid > y1) mid = y1;
+	o = val + y * W;
+	for (part = 0; part < 2; part++) {
+		const int end = part ? y1 : mid;
+		if (y >= end) continue;
+		if (part) SIDE_(q, dq, b, c) else SIDE_(q, dq, a, b)
+		for (; y < end; y++, p += dp, q += dq, v0 += dvy, o += W) {
+			int x = (d > 0 ? p : q) + 32768 >> 16, x1 = (d > 0 ? q : p) + 32768 >> 16;
+			u32 v;
+			s16 *j;
+			if (x < 0) x = 0; if (x1 > W) x1 = W;
+			if (x >= x1) continue;
+			v = v0 + (u32)(x - x0) * dv; j = o + x;
+			for (x1 -= x; x1; x1--, v += dv) *j++ = tab[v >> 22];
+		}
+	}
+}
 
 static int wave_[1025];                                         /* sines, 32768 = 1 */
 INLINE int turned(u32 a) { const int *w = wave_ + (a >> 22); return w[0] + ((w[1] - w[0]) * (int)(a >> 14 & 255) >> 8); }
@@ -866,13 +921,15 @@ enum { MAJ = 72, MIN = 36 };
 static float sn[MAJ + 1], cs[MAJ + 1];                          /* a turn; MIN is half of MAJ */
 static void scene_torus(float t, Row *row)                      /* 89.65 - 106.46: stripes by the distance from the camera */
 {
-	static Corner g[2][2][MIN + 1];                         /* the last two circles of each half */
+	static Spot g[2][2][MIN + 1];                           /* the last two circles of each half */
+	int ring[MIN + 1][4];                                   /* the tube's circle: how far from the axis, 1 << 14 = 1, and what its height adds, 1 << 28 = 1 */
 	u32 *const line = draw_line;
 	const float zcam = C(zt_z), mix = C(zt_mix), major = .02f + 1.31f * mix, minor = 1.614f - 1.07f * mix, tri = 1.0f * C(zt_tri);
 	const float per = 1 / .2042f, off = (C(zt_off) + 1 / 4096.f) * per;     /* stripes */
 	const M34 m = euler(C(zt_rx), C(zt_ry), 0);
 	const float zo = major + minor - zcam;
-	float x0 = W, x1 = 0, y0 = H, y1 = 0;                   /* the torus' place on the screen */
+	const int zo_ = zo * 65536, off_ = (off - (int)off) * 65536, fine = H > 360 ? 21 : 22;
+	int x0 = W << 8, x1 = 0, y0 = H << 8, y1 = 0;           /* the torus' place on the screen */
 	int i, j, k, y, x, side, far_;
 	for (y = used_y0; y < used_y1; y++) {
 		Pair *q = (Pair *)(val + y * W + used_x0);
@@ -881,26 +938,32 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 	/* seen from anywhere, a slice of the torus can only be hidden by slices nearer to the camera's side: from the far one on,
 	   both ways round in turns: the halves meet at a slice's edge, not right behind each other, so the near slices must come last */
 	far_ = round_(atan2_(m.x.z, m.y.z) * (MAJ / (2 * PI))) + (zo < 0 ? MAJ / 2 : MAJ);
+	for (j = 0; j <= MIN; j++) {
+		const float up = minor * cs[2 * j] * (1 << 28);
+		ring[j][0] = maxf(0, major + minor * sn[2 * j]) * (1 << 14);    /* what is beyond the axis is inside */
+		ring[j][1] = up * m.z.x; ring[j][2] = up * m.z.y; ring[j][3] = up * m.z.z;
+	}
 	for (k = 0; k <= MAJ / 2; k++) for (side = -1; side <= 1; side += 2) {
 		const int at_ = (far_ + side * k + MAJ) % MAJ;
 		const float sa = sn[at_], ca = cs[at_];
-		const V3 e = { sa * m.x.x + ca * m.y.x, sa * m.x.y + ca * m.y.y, sa * m.x.z + ca * m.y.z };     /* from the middle outwards */
-		Corner *const q = g[side > 0][k & 1], *const was_ = g[side > 0][~k & 1], *const hi = side > 0 ? q : was_, *const lo = side > 0 ? was_ : q;
+		const int ex = (sa * m.x.x + ca * m.y.x) * (1 << 14), ey = (sa * m.x.y + ca * m.y.y) * (1 << 14), ez = (sa * m.x.z + ca * m.y.z) * (1 << 14);     /* from the middle outwards */
+		Spot *const q = g[side > 0][k & 1], *const was_ = g[side > 0][~k & 1], *const hi = side > 0 ? q : was_, *const lo = side > 0 ? was_ : q;
 		for (j = 0; j <= MIN; j++) {
-			const float rad = maxf(0, major + minor * sn[2 * j]), up = minor * cs[2 * j];   /* what is beyond the axis is inside */
-			const float pz = zo + rad * e.z + up * m.z.z, z = maxf(pz, .15f), f = H / 2 * COT / z;
-			q[j].x = W / 2 + (rad * e.x + up * m.z.x) * f; q[j].y = H / 2 - (rad * e.y + up * m.z.y) * f; q[j].z = z; q[j].v = minf(pz, 7.9f) * per + off;
-			x0 = minf(x0, q[j].x); x1 = maxf(x1, q[j].x); y0 = minf(y0, q[j].y); y1 = maxf(y1, q[j].y);
+			const int *const c = ring[j], pz = zo_ + (c[0] * ez + c[3] >> 12), z = pz < 9830 ? 9830 : pz, f = (int)(H / 2 * COT * (1 << fine)) / z;
+			q[j].x = W * 128 + ((c[0] * ex + c[1] >> 16) * f >> fine - 12); q[j].y = H * 128 - ((c[0] * ey + c[2] >> 16) * f >> fine - 12);
+			q[j].z = z; q[j].v = ((u32)((pz > 517734 ? 517734 : pz) >> 2) * 20059 >> 10) + off_;     /* 7.9; per */
+			if (q[j].x < x0) x0 = q[j].x; if (q[j].x > x1) x1 = q[j].x; if (q[j].y < y0) y0 = q[j].y; if (q[j].y > y1) y1 = q[j].y;
 			if (k && j) {
-				if (minf(minf(hi[j].z, hi[j - 1].z), minf(lo[j].z, lo[j - 1].z)) < .16f) continue;
-				solid(0, val, W, H, hi + j, hi + j - 1, lo + j); solid(0, val, W, H, hi + j - 1, lo + j - 1, lo + j);
+				if (hi[j].z < 10486 || hi[j - 1].z < 10486 || lo[j].z < 10486 || lo[j - 1].z < 10486) continue;
+				stripe(hi + j, hi + j - 1, lo + j); stripe(hi + j - 1, lo + j - 1, lo + j);
 			}
 		}
 	}
 #ifdef BENCH
 	stamp();                                /* as in draw_all() */
 #endif
-	used_x0 = (int)maxf(x0 - 1, 0) & ~7; used_x1 = (int)minf(x1 + 2, W) + 7 & ~7; used_y0 = maxf(y0 - 1, 0); used_y1 = minf(y1 + 2, H);
+	x0 = (x0 >> 8) - 1; x1 = (x1 >> 8) + 2; y0 = (y0 >> 8) - 1; y1 = (y1 >> 8) + 2;
+	used_x0 = x0 < 0 ? 0 : x0 & ~7; used_x1 = x1 > W ? W : x1 + 7 & ~7; used_y0 = y0 < 0 ? 0 : y0; used_y1 = y1 > H ? H : y1;
 	if (used_x1 < used_x0) used_x1 = used_x0;
 	for (y = 0; y < H; y++) {
 		const Pair *const p = (const Pair *)(val + y * W), *const up = y ? p - W / 2 : p, *const down = y < H - 1 ? p + W / 2 : p;
