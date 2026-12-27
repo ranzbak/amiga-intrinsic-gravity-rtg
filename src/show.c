@@ -616,6 +616,25 @@ static const s16 *depth(int y, s16 (*rows)[MAXW + 2])
 	for (x = 0; x < MW; x++) { const int m = BETWEEN(a[x], b[x]), n = x < MW - 1 ? BETWEEN(a[x + 1], b[x + 1]) : m; d[2 * x] = m; d[2 * x + 1] = BETWEEN(m, n); }
 	return d;
 }
+/* a pixel of the torus, 0 to 255, from the distances there and round it; o: the stripes' place */
+enum { WIDE = 836 };                                            /* a black and a white stripe: .2042 of 4096 */
+static int soft[WIDE + 2], pale[WIDE + 2];                      /* 1 / dx, and how much is left of stripes that are finer than the pixels */
+INLINE int stripe(const s16 *p, const s16 *up, const s16 *down, int x, int o)
+{
+	const int c = p[x], l = x ? p[x - 1] : c, r = x < W - 1 ? p[x + 1] : c, u = up[x], d = down[x];
+	int dx = l && r ? (r > l ? r - l : l - r) : 0, dy = u && d ? (d > u ? d - u : u - d) : 0, q, v;
+	if (!c) return 255;
+	if (dx > WIDE) dx = WIDE; if (dy > WIDE) dy = WIDE;
+	dx = (dx + dy) / 2 + 1;                                 /* how far the distance changes over the pixel */
+	q = c + o; q -= (int)((u32)q * (65536 * 8 / WIDE + 1) >> 19) * WIDE;    /* q % WIDE; white in the first half */
+	if (q < 0) q += WIDE;
+	q = q < WIDE / 2 ? (q < WIDE / 4 ? q : WIDE / 2 - q) : (q < WIDE * 3 / 4 ? WIDE / 2 - q : q - WIDE);
+	v = 128 + (q * soft[dx] >> 12);
+	v = v < 0 ? 0 : v > 255 ? 255 : v;
+	if (dx > WIDE / 2) v = 128 + ((v - 128) * pale[dx] >> 8);
+	if (!l | !r | !u | !d) v += (255 - v) * (!l + !r + !u + !d) >> 2;
+	return v;
+}
 static void scene_torus(float t, Row *row)                      /* 89.65 - 106.46: stripes by the distance from the camera */
 {
 	enum { MAJ = 72, MIN = 36 };
@@ -627,6 +646,7 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 	const float scale = 4096;                               /* val: the distance in 1/4096 */
 	int i, j, y, x;
 	m.o.z = major + minor - zcam;
+	if (!soft[1]) for (i = 1; i < WIDE + 2; i++) { soft[i] = (256 << 12) / i; pale[i] = minf(256, 64 * WIDE / i); }
 	clear(near, MW * MH); clear(val, MW * MH);
 	for (i = 0; i <= MAJ; i++) {
 		const float a = i * (2 * PI / MAJ), sa = sin_(a), ca = cos_(a);
@@ -644,24 +664,13 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 	}
 	for (y = 0; y < H; y++) {
 		const s16 *p = depth(y, rows), *up = depth(y ? y - 1 : y, rows), *down = depth(y < H - 1 ? y + 1 : y, rows);
-		const int wide = .2042f * scale, o = (int)(off * scale) + wide * 64;
-		for (x = 0; x < W; x++) {
-			int v = 255, c = p[x];
-			if (c) {
-				const int l = x ? p[x - 1] : c, r = x < W - 1 ? p[x + 1] : c, u = up[x], d = down[x];
-				int dx = l && r ? (r > l ? r - l : l - r) : 0, dy = u && d ? (d > u ? d - u : u - d) : 0, q;
-				const int e = !l + !r + !u + !d;
-				if (dx > wide) dx = wide; if (dy > wide) dy = wide;
-				dx = (dx + dy) / 2 + 1;         /* how far the distance changes over the pixel */
-				q = (c + o) % wide;             /* white in the first half */
-				q = q < wide / 2 ? (q < wide / 4 ? q : wide / 2 - q) : (q < wide * 3 / 4 ? wide / 2 - q : q - wide);
-				v = 128 + q * 256 / dx;
-				v = v < 0 ? 0 : v > 255 ? 255 : v;
-				if (dx > wide / 2) { const int a = 256 * wide / (4 * dx); v = 128 + ((v - 128) * (a > 256 ? 256 : a) >> 8); }
-				if (e) v += (255 - v) * e / 4;
-			}
-			v = (v & 0xf8) << 8 | (v & 0xfc) << 3 | v >> 3;
-			line[x >> 1] = x & 1 ? line[x >> 1] | v : (u32)v << 16;
+		int o = (int)(off * scale) % WIDE;
+		if (o < 0) o += WIDE;
+		for (x = 0; x < W; x += 2) {
+			u32 v, w;
+			if (!*(const u32 *)(p + x)) { line[x >> 1] = ~0; continue; }
+			v = stripe(p, up, down, x, o); w = stripe(p, up, down, x + 1, o);
+			line[x >> 1] = ((v & 0xf8) << 8 | (v & 0xfc) << 3 | v >> 3) << 16 | (w & 0xf8) << 8 | (w & 0xfc) << 3 | w >> 3;
 		}
 		if (tri > 0) {                                  /* the triangle behind, where nothing hides it */
 			const float k = H / 2 * COT / (20.02f - zcam), top = H / 2 - 2 * tri * k, h = 3 * tri * k, in = y + .5f - top;
