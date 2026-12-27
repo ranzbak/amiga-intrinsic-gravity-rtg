@@ -684,47 +684,60 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 	}
 }
 
+/* 10000 triangles: whole numbers only, floats are slow in a row. A place is X, Y: 51200 = 147.7 of the original's units, 100 square
+   roots; an angle is a u32, 2^32 a turn; a size counts 1 << fine a pixel */
+enum { ROOT = 512, SPAN = 100 * ROOT, TURNS = 1216, ALL = 10003 };
+static u16 root[ALL];
+static int wave_[1025];                                         /* sines, 32768 = 1 */
+INLINE int turned(u32 a) { const int *w = wave_ + (a >> 22); return w[0] + ((w[1] - w[0]) * (int)(a >> 14 & 255) >> 8); }
+#define TURN32(rad) ((u32)(int)((rad) * (float)(65536 / (2 * PI)) * 16.f) << 12)        /* small angles, to 2^-20 */
 static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.2 */
 {
-	const float half = .0271f, za = -cv(&sf_z, t - half), zb = -cv(&sf_z, t + half);
-	const int n = moments(t, half, 367 * (maxf(za / zb, zb / za) - 1));
+	const float half = .0271f, za = -cv(&sf_z, t - half), zb = -cv(&sf_z, t + half), zoom = maxf(za / zb, zb / za) - 1;
+	const int n = moments(t, half, 367 * zoom);
 	const float s0 = C(sf_s) * .962f, rot = C(sf_rot), off = C(sf_off), spin = C(sf_spin), tri = C(sf_tri);
-	const float step = 137.5096f - 21 * 2 * PI + off / 100, cs = sin_fine(step + PI / 2), sn = sin_fine(step);      /* ten thousand steps add up */
-	float x = sin_(3 * step + spin * RAD), y = cos_(3 * step + spin * RAD);
-	int i, k;
-	V2 p[3];
-	enum { TURNS = 1024 };
-	static float turn_c[TURNS], turn_d[TURNS];      /* an element's size and turn: the map is a blob, here by the square of the distance to it */
-	View v[SETS * SETS];
-	const float wide = W / 2 + 30, high = H / 2 + 60;
+	const u32 step = 3802467328u + (int)(off * (float)(42949672.96f / (2 * PI)));    /* 137.5096 radians, and off / 100 */
+	static int turn_c[TURNS], turn_d[TURNS];                /* an element's size and turn: the map is a blob, here by the square of the distance to it */
+	struct { int x, y, dx, dy; } set[SETS];                 /* for 1, 3 .. 9 moments: the scale of the first, and from one to the next; y: where the middle is */
+	const float big = H / 2 * COT / -C(sf_z), scale = big * (147.7f / SPAN) * (1 << FX) * 256, wide = W / 2 + 30, high = H / 2 + 60;
+	const float last = (wide * wide + high * high) / (big * big * 1.477f * 1.477f);
+	const int end = last < ALL - 3 ? 3 + (int)last : ALL, move = zoom * big * (147.7f / SPAN) * 2 * 65536;
+	const int px_mid = scale, right = (int)wide << FX, low_ = (int)high << FX;
+	int i, k, fine = 0;
+	u32 a = step * 3 + TURN32(spin * RAD);
+	int x = turned(a), y = turned(a + (1u << 30));
+	if (!root[3]) { for (k = 0; k < ALL; k++) root[k] = minf(65535, ROOT * sqrt_((float)k) + .5f); for (i = 0; i <= 1024; i++) wave_[i] = round_(32768 * sin_fine(i * (PI / 512))); }
+	while (fine < 9 && s0 * big * (2 << fine) < 16384) fine++;
+	for (i = 0; i < SETS; i++) {
+		const int m = 2 * i + 1;
+		const float a_ = H / 2 * COT / -cv(&sf_z, t + half * (1 - m) / m), b_ = H / 2 * COT / -cv(&sf_z, t + half * (m - 1) / m), g = i ? 1.f / (m - 1) : 0;
+		set[i].x = a_ * (scale / big); set[i].dx = (b_ - a_) * (scale / big) * g;
+		set[i].y = (.32f * a_ + H / 2) * (1 << FX); set[i].dy = .32f * (b_ - a_) * g * (1 << FX);
+	}
 	sets(t, half);
-	for (i = 0; i < SETS * SETS; i++) v[i] = view(-cv(&sf_z, when_of[i]), 0, 0, .32f);
-	#define ELEMENT(m, c, d) { const float m_ = m, s_ = s0 * maxf(0, 1 - 1.261f * m_), a_ = (rot - 249.7f * m_) * RAD; c = d = 0; if (s_ >= .01f) { c = cos_(a_) * s_; d = sin_(a_) * s_; } }
-	for (i = 0; i < TURNS; i++) ELEMENT(1 - blob(sqrt_((i + .5f) * (38.f / TURNS)), 0, 2.75f, 12.94f), turn_c[i], turn_d[i])
-	{
-		const float big = v[0].xx, last = (wide * wide + high * high) / (big * big * 1.477f * 1.477f), move = (maxf(za / zb, zb / za) - 1) * big;
-		const int end = last < 10000 ? 3 + (int)last : 10003;
-		for (k = 3; k < end; k++) {
-			const float r = 1.477f * sqrt_((float)k), px = x * r, py = y * r, nx = x * cs + y * sn, ax = fabs_(px), ay = fabs_(py);
-			float u, w, c, d, near_;
-			int e, first;
-			V2 o[MOMENTS];
-			y = y * cs - x * sn; x = nx;
-			if (ax * big > wide || ay * big > high) continue;
-			u = px * (1 / 147.7f); w = py * (1 / 209.4f);   /* the map's place, its y down */
-			near_ = u * u * (1.7778f * 1.7778f) + w * w;
-			{ const float mu = (u - .09f) * (1.7778f / 5.7f), mw = (w - .52f) / .2f, far_ = mu * mu + mw * mw;
-			  if (near_ < .0085f) ELEMENT(1 - blob(sqrt_(far_), 0, 2.75f, 12.94f) + 1 - blob(sqrt_(near_), 0, .002f, .18f), c, d)
-			  else { i = far_ * (TURNS / 38.f); c = turn_c[i]; d = turn_d[i]; } }
-			if (c == 0 && d == 0) continue;
-			{       /* turned, then by where it stands: x, y are its sine and cosine; its first corner, the others a third of a turn on */
-				const float ux = -(d * y + c * x) * big, uy = (c * y - d * x) * big, wx = .8660254f * uy, wy = -.8660254f * ux;
-				p[0].x = ux; p[0].y = -uy; p[1].x = wx - .5f * ux; p[1].y = .5f * uy - wy; p[2].x = -wx - .5f * ux; p[2].y = wy + .5f * uy;
-			}
-			e = enough((ax + ay) * move); first = (e >> 1) * (e >> 1);
-			for (i = 0; i < e; i++) { const View *q = v + first + i; o[i].x = q->ox + px * q->xx; o[i].y = q->oy + py * q->yy; }
-			poly_at(p, 3, o, e, NEG + FINE + first);
-		}
+	#define ELEMENT(m, c, d) { const float m_ = m, s_ = s0 * maxf(0, 1 - 1.261f * m_), a_ = (rot - 249.7f * m_) * RAD; c = d = 0; \
+		if (s_ >= .01f) { c = cos_(a_) * s_ * big * (1 << fine); d = sin_(a_) * s_ * big * (1 << fine); } }
+	for (i = 0; i < TURNS; i++) ELEMENT(1 - blob(sqrt_((i + .5f) * (1 / 32.f)), 0, 2.75f, 12.94f), turn_c[i], turn_d[i])
+	for (k = 3; k < end; k++) {
+		const int r = root[k], X = x * r >> 15, Y = y * r >> 15, sx = X * px_mid >> 8, sy = Y * px_mid >> 8;
+		int mu, mw, c, d, ux, uy, vx, vy, e;
+		Pi q[3];
+		a += step; x = turned(a); y = turned(a + (1u << 30));
+		if (sx > right || sx < -right || sy > low_ || sy < -low_) continue;
+		mu = (X * 1635 >> 16) - 115; mw = (Y * 18490 >> 16) - 10650;    /* from the blob's middle, 4096 = 1 */
+		i = mu * mu + mw * mw >> 19;
+		if (X < 2656 && X > -2656 && Y < 6693 && Y > -6693) {           /* a small blob in the middle, too */
+			const float near_ = sqrt_(X * (float)X * (1.7778f * 1.7778f / SPAN / SPAN) + Y * (float)Y * (.70535f * .70535f / SPAN / SPAN));
+			ELEMENT(1 - blob(sqrt_((mu * mu + mw * mw) * (1.f / (1 << 24))), 0, 2.75f, 12.94f) + 1 - blob(near_, 0, .002f, .18f), c, d)
+		} else { c = turn_c[i]; d = turn_d[i]; }
+		if (!(c | d)) continue;
+		/* turned, then by where it stands: x, y are its sine and cosine; its first corner, the others a third of a turn on */
+		ux = -(d * y + c * x >> 15); uy = c * y - d * x >> 15; vx = 28378 * ux >> 15; vy = 28378 * uy >> 15;
+		i = 1 << FX - fine - 1;
+		q[0].x = 2 * ux * i; q[0].y = -2 * uy * i; q[1].x = (2 * vy - ux) * i; q[1].y = (2 * vx + uy) * i; q[2].x = (-2 * vy - ux) * i; q[2].y = (uy - 2 * vx) * i;
+		e = (X < 0 ? -X : X) + (Y < 0 ? -Y : Y); e = e * move >> 16;    /* half pixels */
+		e = e < 3 ? 0 : e >= 4 * MOMENTS ? SETS - 1 : (1 + (e >> 2) | 1) >> 1;
+		poly_fixed(q, 3, (W / 2 << FX) + (X * set[e].x >> 8), set[e].y + (-Y * set[e].x >> 8), X * set[e].dx >> 8, set[e].dy + (-Y * set[e].dx >> 8), 2 * e + 1, NEG + FINE + e * e);
 	}
 	if (tri > 0) for (i = 0; i < n; i++) { const View o = view(-cv(&sf_z, when[i]), 0, 0, 0); ngon(&o, 3, 2 * tri, BLACK + i); }
 	show(GREY, 1, 1, 1, row);

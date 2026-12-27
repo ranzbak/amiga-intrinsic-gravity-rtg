@@ -29,6 +29,7 @@ static u8 dirty[BAND][STRIDE / 8 + 3] __attribute__((aligned(4)));  /* a byte fo
 static u16 head[MAXH / 2 + 1];
 static int nrec;
 static Px pal[NCOL * 2];                /* a colour, and the same negative */
+static signed char only[NCOL];          /* the one channel it has, or -1 */
 
 static void waves(void);
 void draw_init(void *mem, int big)
@@ -45,6 +46,7 @@ void colour(int n, int a, int r, int g, int b)
 	Px *p = pal + 2 * n;
 	int i;
 	p->c[0] = a; p->c[1] = r; p->c[2] = g; p->c[3] = b;
+	only[n] = !r && !g && !b ? 0 : !a && !g && !b ? 1 : !a && !r && !b ? 2 : !a && !r && !g ? 3 : -1;
 	for (i = 0; i < 4; i++) p[1].c[i] = -p->c[i];
 }
 
@@ -112,25 +114,29 @@ void poly(const V2 *p, int n, int col)
 	for (; n; n--, q = p++) edge(q->x, q->y, p->x, p->y, col);
 }
 void poly_edge(V2 a, V2 b, int col) { edge(a.x, a.y, b.x, b.y, 2 * (col & 63) + 1 - (col >> 6)); }
-/* a small shape at n places, each its own colour from col on: the slopes are worked out once */
-void poly_at(const V2 *p, int np, const V2 *o, int n, int col)
+/* a small shape at n places, in 1 << FX: at x, y, then dx, dy on, each its own colour from col on. The slopes are worked out once */
+void poly_fixed(const Pi *p, int np, int x, int y, int dx, int dy, int n, int col)
 {
-	struct { int x, y, end, s, back; } e[8];
-	float l = 0, r = 0, t = 0, b = 0;
-	int i;
+	struct { int x, y, end, s, back; } e[4];
+	int l = 0, r = 0, t = 0, b = 0, i;
 	for (i = 0; i < np; i++) {
-		const V2 *a = p + i, *c = p + (i + 1 < np ? i + 1 : 0);
-		l = minf(l, a->x); r = maxf(r, a->x); t = minf(t, a->y); b = maxf(b, a->y);
+		const Pi *a = p + i, *c = p + (i + 1 < np ? i + 1 : 0);
+		int w, h;
+		if (a->x < l) l = a->x; if (a->x > r) r = a->x;
+		if (a->y < t) t = a->y; if (a->y > b) b = a->y;
 		e[i].back = a->y > c->y;
-		if (e[i].back) { const V2 *q = a; a = c; c = q; }
-		e[i].x = (int)(a->x * (1 << FX)); e[i].y = (int)(a->y * (1 << FX)) + 128; e[i].end = (int)(c->y * (1 << FX)) + 128;
-		e[i].s = e[i].end > e[i].y ? (int)(clampf((c->x - a->x) / (c->y - a->y), -2000, 2000) * (1 << FX)) : 0;
+		if (e[i].back) { const Pi *q = a; a = c; c = q; }
+		e[i].x = a->x; e[i].y = a->y + 128; e[i].end = c->y + 128;
+		w = c->x - a->x; h = c->y - a->y;
+		if (w >= 1 << 19 || w <= -(1 << 19)) { w >>= 6; h >>= 6; }
+		w = h ? w * (1 << FX) / h : 0;
+		e[i].s = w > 2000 << FX ? 2000 << FX : w < -(2000 << FX) ? -(2000 << FX) : w;
 	}
-	for (; n; n--, o++, col++) {
-		const int x = (int)(o->x * (1 << FX)), y = (int)(o->y * (1 << FX)), c = 2 * (col & 63) + 1 - (col >> 6);
-		if (o->x + l < 0 || o->x + r > W || o->y + t < 0 || o->y + b > low) {     /* over the screen's side */
-			V2 q[8];
-			for (i = 0; i < np; i++) { q[i].x = p[i].x + o->x; q[i].y = p[i].y + o->y; }
+	for (; n; n--, x += dx, y += dy, col++) {
+		const int c = 2 * (col & 63) + 1 - (col >> 6);
+		if (x + l < 0 || x + r > W << FX || y + t < 0 || y + b > low << FX) {   /* over the screen's side */
+			V2 q[4];
+			for (i = 0; i < np; i++) { q[i].x = (p[i].x + x) * (1.f / (1 << FX)); q[i].y = (p[i].y + y) * (1.f / (1 << FX)); }
 			poly(q, np, col);
 			continue;
 		}
@@ -211,6 +217,8 @@ INLINE void put(Px *p, u8 *m, int x, int nx, int h, const Px *c, int k0, int k1)
 	}
 }
 static u16 circle[257];                 /* half a chord: by the square of the height over the radius */
+/* PUT: a colour with one channel costs only that one */
+#define PUT(p, m, x, nx, h, c) do { if (k0 < k1 && one >= 0) put(p, m, x, nx, h, c, one, one); else put(p, m, x, nx, h, c, k0, k1); } while (0)
 INLINE void band_of(int b, int k0, int k1)
 {
 	const int end = b + 1 << bs + 4, bm = (1 << bs) - 1, stride = W + 8;
@@ -219,6 +227,7 @@ INLINE void band_of(int b, int k0, int k1)
 		Rec *r = rec + n;
 		const int next = r->next, stop = r->col & DISC ? r->y1 + (r->dx >> (FX - 4)) + 1 : r->y1, till = stop < end ? stop : end;
 		const Px *c = pal + (r->col & ~DISC);
+		const int one = only[(r->col & ~DISC) >> 1];
 		int y = r->y0;
 		COUNT(0);
 		if (r->col & DISC) {
@@ -234,8 +243,8 @@ INLINE void band_of(int b, int k0, int k1)
 				if (y < r->y1 && y + h > r->y1) h = r->y1 - y;
 				if (y + h > till) h = till - y;
 				nw = CHORD(y + h);
-				put(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], r->x - w, r->x - nw, h, c, k0, k1);
-				put(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], r->x + w, r->x + nw, h, (const Px *)((const char *)pal + (((const char *)c - (const char *)pal) ^ sizeof(Px))), k0, k1);
+				PUT(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], r->x - w, r->x - nw, h, c);
+				PUT(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], r->x + w, r->x + nw, h, (const Px *)((const char *)pal + (((const char *)c - (const char *)pal) ^ sizeof(Px))));
 				y += h; w = nw;
 			}
 		} else {
@@ -257,7 +266,7 @@ INLINE void band_of(int b, int k0, int k1)
 #endif
 				if (y + h > till) h = till - y;
 				nx = x + (h == 16 ? r->dx : (r->dx >> 4) * h);
-				put(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], x, nx, h, c, k0, k1);
+				PUT(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], x, nx, h, c);
 				y += h; x = nx;
 			}
 			r->x = x;
