@@ -31,8 +31,9 @@ used an inverting blend, or a curve for each colour.
   then on it is only added in (`new_stamp()`, `am_stamp`). The grids turn, zoom and change their dots' sizes, so whole tiles do not repeat, but
   dots do. The stamps take 1.5 MB in the end; when their 2 MB are full, or at the edge of the screen, a dot is drawn as before.
 - The stripes are the same turned half round, so half the picture is drawn and the other half is its mirror (`draw_half()`).
-- The two toruses leave out the triangles that face away, and step from row to row in whole numbers. The striped one needs no depth map:
-  its picture is the distance.
+- The torus of the halftone leaves out the triangles that face away, and steps from row to row in whole numbers.
+- The striped torus copies its pixels from a table (`shades()`), by their place in a stripe and by how fast the distance changes, which is the
+  same for a whole triangle. Its slices are drawn from the far side to the near one, so it needs no depth map; only the outline is looked at again.
 - The part of an edge left of the screen costs nothing a line: only its sum matters (`left_of()`).
 - `src/copy.h`: blocks of 8 pixels in one colour that the screen shows already
   are not written to the card again.
