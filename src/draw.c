@@ -320,7 +320,7 @@ INLINE void band_of(int b, int k0, int k1)
 			}
 		} else {
 			int x = r->x;
-			if (!ammx && (ch >= 0 || k0 == 1) && x >= 0 && x < W << FX && r->dx < 1 << 24 && r->dx > -(1 << 24)) {
+			if (!ammx && (ch >= 0 || k0 == 1 || !c->c[0]) && x >= 0 && x < W << FX && r->dx < 1 << 24 && r->dx > -(1 << 24)) {
 				const int far_ = ((r->dx < 0 ? -r->dx : r->dx) >> 4) + 1 << bs + 4;     /* it goes no farther in a band */
 				if (x >= far_ && x + far_ < W << FX) { x = ch >= 0 ? edge_in1(q->c + ch, m, x, r->dx, y, till, c->c + ch) : edge_in3(q->c + 1, m, x, r->dx, y, till, c->c + 1); y = till; }
 			}
@@ -368,7 +368,10 @@ INLINE u32 resolve(const Px *s, int mode, int odd)
 	case MASKED: { const int a = fold(c[1]), m = unit(c[2]); return grey(a > m ? a : m); }
 	case LAYERS: { const int a = unit(c[1]) - c[2]; return grey(unit(fold(c[0]) + unit((a < 0 ? 0 : a) + c[3]))); }
 	default: { const int a = mode == POSTER ? fold(c[0]) >> 5 : 128;
-		int r = c[1] * a >> 12, g = c[2] * a >> 12, b = c[3] * a >> 12;
+		int r, g, b;
+		if (!a) return curve[0][odd][0] | curve[0][odd][1] | curve[0][odd][2];
+		if (a == 128) { r = c[1] >> 5; g = c[2] >> 5; b = c[3] >> 5; }         /* most of a poster is all there or not at all */
+		else { r = c[1] * a >> 12; g = c[2] * a >> 12; b = c[3] * a >> 12; }
 		r = r < 0 ? 0 : r > 1023 ? 1023 : r; g = g < 0 ? 0 : g > 1023 ? 1023 : g; b = b < 0 ? 0 : b > 1023 ? 1023 : b;
 		return curve[r][odd][0] | curve[g][odd][1] | curve[b][odd][2]; }
 	}

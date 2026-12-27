@@ -182,31 +182,49 @@ static M34 look(V3 e, V3 a)                                     /* the camera at
 	return m;
 }
 typedef struct { float x, y, z, v; } Corner;
-/* a triangle that faces us, into two maps of w x h: near (1/z, the nearest wins) and val */
-static void solid(s16 *near, s16 *val, int w, int h, const Corner *a, const Corner *b, const Corner *c)
+/* a triangle that faces us, into two maps of w x h: near (1/z, the nearest wins) and val. Without near val is the distance, 0 for none,
+   and the smallest wins */
+INLINE void solid(s16 *near, s16 *val, int w, int h, const Corner *a, const Corner *b, const Corner *c)
 {
 	const Corner *t;
-	float d, zx, zy, vx, vy, dab, dac, dbc;
-	int y, y1;
+	float d, zx, zy, vx, vy;
+	int y, y1, mid, part, p, q, dp, dq, x0, dz, dv, dzy, dvy;
+	u32 z0, v0;
+	s16 *n, *o;
 	d = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
 	if (d > -1e-3f) return;
 	if (a->y > b->y) { t = a; a = b; b = t; d = -d; }
 	if (b->y > c->y) { t = b; b = c; c = t; d = -d; }
 	if (a->y > b->y) { t = a; a = b; b = t; d = -d; }
-	d = 1 / d;
+	d = 1 / d;                              /* over 0: b is right of the line from a to c */
 	zx = ((b->z - a->z) * (c->y - a->y) - (c->z - a->z) * (b->y - a->y)) * d; zy = ((c->z - a->z) * (b->x - a->x) - (b->z - a->z) * (c->x - a->x)) * d;
 	vx = ((b->v - a->v) * (c->y - a->y) - (c->v - a->v) * (b->y - a->y)) * d; vy = ((c->v - a->v) * (b->x - a->x) - (b->v - a->v) * (c->x - a->x)) * d;
-	dac = (c->x - a->x) / (c->y - a->y);
-	dab = b->y > a->y ? (b->x - a->x) / (b->y - a->y) : 0; dbc = c->y > b->y ? (c->x - b->x) / (c->y - b->y) : 0;
 	y = a->y < 0 ? 0 : (int)(a->y + .5f); y1 = c->y > h ? h : (int)(c->y + .5f);
-	for (; y < y1; y++) {
-		const float fy = y + .5f, p = a->x + (fy - a->y) * dac, q = fy < b->y ? a->x + (fy - a->y) * dab : b->x + (fy - b->y) * dbc;
-		const float l = p < q ? p : q, r = p < q ? q : p;
-		int x = l < 0 ? 0 : (int)(l + .5f), x1 = r > w ? w : (int)(r + .5f), z, v, dz = zx * 65536, dv = vx * 65536;
-		s16 *n = near + y * w + x, *o = val + y * w + x;
-		if (x >= x1) continue;
-		z = (a->z + (x + .5f - a->x) * zx + (fy - a->y) * zy) * 65536; v = (a->v + (x + .5f - a->x) * vx + (fy - a->y) * vy) * 65536;
-		for (x = x1 - x; x; x--, n++, o++, z = (u32)z + dz, v = (u32)v + dv) if (z >> 16 > *n) { *n = z >> 16; *o = v >> 16; }
+	if (y >= y1) return;
+	/* from row to row in whole numbers, 65536 = 1; what overflows comes back */
+	#define FIXED(f) ((int)(clampf(f, -30000, 30000) * 65536))
+	#define SIDE(x_, dx_, p, q) { const float k_ = ((q)->x - (p)->x) / ((q)->y - (p)->y); dx_ = FIXED(k_); x_ = FIXED((p)->x + (y + .5f - (p)->y) * k_); }
+	x0 = a->x; dz = FIXED(zx); dv = FIXED(vx); dzy = FIXED(zy); dvy = FIXED(vy);
+	z0 = FIXED(a->z + (x0 + .5f - a->x) * zx + (y + .5f - a->y) * zy); v0 = FIXED(a->v + (x0 + .5f - a->x) * vx + (y + .5f - a->y) * vy);
+	SIDE(p, dp, a, c)
+	mid = b->y + .5f; if (mid > y1) mid = y1;
+	n = near ? near + y * w : 0; o = val + y * w;
+	for (part = 0; part < 2; part++) {
+		const int end = part ? y1 : mid;
+		if (y >= end) continue;
+		if (part) SIDE(q, dq, b, c) else SIDE(q, dq, a, b)
+		for (; y < end; y++, p = (u32)p + dp, q = (u32)q + dq, z0 += dzy, v0 += dvy, n += near ? w : 0, o += w) {
+			const int l = d > 0 ? p : q, r = d > 0 ? q : p;
+			int x = l + 32768 >> 16, x1 = r + 32768 >> 16;
+			u32 z, v;
+			s16 *i, *j;
+			if (x < 0) x = 0; if (x1 > w) x1 = w;
+			if (x >= x1) continue;
+			v = v0 + (u32)(x - x0) * dv; j = o + x; x1 -= x;
+			if (!near) { for (; x1; x1--, j++, v += dv) if ((u16)((v >> 16) - 1) < (u16)(*j - 1)) *j = v >> 16; continue; }
+			z = z0 + (u32)(x - x0) * dz; i = n + x;
+			for (; x1; x1--, i++, j++, z += dz, v += dv) if ((s16)(z >> 16) > *i) { *i = z >> 16; *j = v >> 16; }
+		}
 	}
 }
 enum { MW = MAXW / 2, MH = MAXH / 2 };
@@ -624,7 +642,7 @@ INLINE int stripe(const s16 *p, const s16 *up, const s16 *down, int x, int o)
 {
 	const int c = p[x], l = x ? p[x - 1] : c, r = x < W - 1 ? p[x + 1] : c, u = up[x], d = down[x];
 	int dx = l && r ? (r > l ? r - l : l - r) : 0, dy = u && d ? (d > u ? d - u : u - d) : 0, q, v;
-	if (!c) return 255;
+	if (c <= 0) return 255;                                 /* less than 0: a sliver at the outline that ran out of numbers */
 	if (dx > WIDE) dx = WIDE; if (dy > WIDE) dy = WIDE;
 	dx = (dx + dy) / 2 + 1;                                 /* how far the distance changes over the pixel */
 	q = c + o; q -= (int)((u32)q * (65536 * 8 / WIDE + 1) >> 19) * WIDE;    /* q % WIDE; white in the first half */
@@ -636,6 +654,9 @@ INLINE int stripe(const s16 *p, const s16 *up, const s16 *down, int x, int o)
 	if (!l | !r | !u | !d) v += (255 - v) * (!l + !r + !u + !d) >> 2;
 	return v;
 }
+#ifdef BENCH
+void stamp(void);
+#endif
 static void scene_torus(float t, Row *row)                      /* 89.65 - 106.46: stripes by the distance from the camera */
 {
 	enum { MAJ = 72, MIN = 36 };
@@ -648,7 +669,7 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 	int i, j, y, x;
 	m.o.z = major + minor - zcam;
 	if (!soft[1]) for (i = 1; i < WIDE + 2; i++) { soft[i] = (256 << 12) / i; pale[i] = minf(256, 64 * WIDE / i); }
-	clear(near, MW * MH); clear(val, MW * MH);
+	clear(val, MW * MH);
 	for (i = 0; i <= MAJ; i++) {
 		const float a = i * (2 * PI / MAJ), sa = sin_(a), ca = cos_(a);
 		Corner *q = g[i & 1], *o = g[~i & 1];
@@ -659,19 +680,24 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 			q[j].x = MW / 2 + p.x * f; q[j].y = MH / 2 - p.y * f; q[j].z = 4000 / z; q[j].v = 1 + scale * minf(p.z, 7.9f);
 			if (i && j) {
 				if (minf(minf(q[j].z, q[j - 1].z), minf(o[j].z, o[j - 1].z)) > 4000 / .16f) continue;
-				solid(near, val, MW, MH, q + j, q + j - 1, o + j); solid(near, val, MW, MH, q + j - 1, o + j - 1, o + j);
+				solid(0, val, MW, MH, q + j, q + j - 1, o + j); solid(0, val, MW, MH, q + j - 1, o + j - 1, o + j);
 			}
 		}
 	}
+#ifdef BENCH
+	stamp();                                /* as in draw_all() */
+#endif
 	for (y = 0; y < H; y++) {
 		const s16 *p = depth(y, rows), *up = depth(y ? y - 1 : y, rows), *down = depth(y < H - 1 ? y + 1 : y, rows);
 		int o = (int)(off * scale) % WIDE;
 		if (o < 0) o += WIDE;
-		for (x = 0; x < W; x += 2) {
+		const u32 *two = (const u32 *)p;
+		u32 *l = line;
+		for (x = 0; x < W; x += 2, l++) {
 			u32 v, w;
-			if (!*(const u32 *)(p + x)) { line[x >> 1] = ~0; continue; }
+			if (!*two++) { *l = ~0; continue; }
 			v = stripe(p, up, down, x, o); w = stripe(p, up, down, x + 1, o);
-			line[x >> 1] = ((v & 0xf8) << 8 | (v & 0xfc) << 3 | v >> 3) << 16 | (w & 0xf8) << 8 | (w & 0xfc) << 3 | w >> 3;
+			*l = ((v & 0xf8) << 8 | (v & 0xfc) << 3 | v >> 3) << 16 | (w & 0xf8) << 8 | (w & 0xfc) << 3 | w >> 3;
 		}
 		if (tri > 0) {                                  /* the triangle behind, where nothing hides it */
 			const float k = H / 2 * COT / (20.02f - zcam), top = H / 2 - 2 * tri * k, h = 3 * tri * k, in = y + .5f - top;

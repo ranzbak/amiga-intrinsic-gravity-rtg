@@ -28,7 +28,8 @@ used an inverting blend, or a curve for each colour.
 - What there are thousands of is worked out in fixed point: grids of dots (`blur_cells()`, `blur_dot()` in `src/show.c`), the
   sunflower's triangles (`poly_fixed()`). Floats in a row make this core wait for each result.
 - The stripes are the same turned half round, so half the picture is drawn and the other half is its mirror (`draw_half()`).
-- The two toruses leave out the triangles that face away.
+- The two toruses leave out the triangles that face away, and step from row to row in whole numbers. The striped one needs no depth map:
+  its picture is the distance.
 - The part of an edge left of the screen costs nothing a line: only its sum matters (`left_of()`).
 - `src/copy.h`: blocks of 8 pixels in one colour that the screen shows already
   are not written to the card again.
