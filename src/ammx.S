@@ -165,34 +165,88 @@
 9:
 	.endm
 
-	/* struct { Px *p; u8 *m; int x, dx, n; const Px *c; int step, stride; }: n whole rows of an edge */
+	/* (struct Rec *r, Px *p, u8 *m, const Px *c, int till, int stride): an edge from r->y0 to till, 1/16 row, all of it on the
+	   screen; its x goes on in r. d0 x, d1 dx, d2 y, or in whole rows how many: y is then where c was */
 	.balignw 16,0x4e71
 am_edge:
-	move.l	4(%sp),%a0
 	movem.l	%d2-%d7/%a2-%a6,-(%sp)
-	movem.l	8(%a0),%d0-%d2
-	move.l	20(%a0),%a2
-	move.l	24(%a0),%a4
-	move.l	28(%a0),%a3
-	move.l	4(%a0),%a1
-	move.l	(%a0),%a0
+	move.l	48(%sp),%a2
+	movem.l	52(%sp),%a0-%a1
+	move.l	60(%sp),%a4
+	movem.l	(%a2),%d0-%d1
+	move.w	8(%a2),%d2
 	moveq	#12,%d7
-	amm	LOAD,AI(2),0,E(0)
-	amw	4096,E(5)
-	am	PMUL88,E(5),E(0),E(1)           /* 16 of 16 rows */
+	ext.l	%d2
+	amm	LOAD,AI(4),0,E(0)
+.Lrows:
+	move.l	64(%sp),%d3
+	moveq	#15,%d4
+	sub.l	%d2,%d3
+	ble	.Ledge_end
+	and.l	%d2,%d4
+	bne	.Lpart
+	moveq	#16,%d5
+	cmp.l	%d5,%d3
+	blt	.Lpart
+	/* whole rows */
+	lsr.l	#4,%d3
+	move.l	%d3,%d4
+	lsl.l	#4,%d4
+	add.l	%d2,%d4
+	move.l	%d4,60(%sp)
+	move.l	%d3,%d2
 	subq.l	#1,%d2
-	move.l	%a3,-(%sp)
-1:	move.l	%d0,%d3
+	move.l	%d1,%d4
+	beq.s	2f
+	bpl.s	1f
+	neg.l	%d4
+1:	move.l	#1<<24,%d5
+	divu.l	%d4,%d5
+	move.l	%d5,%a4
+2:	amw	4096,E(5)
+	am	PMUL88,E(5),E(0),E(1)           /* 16 of 16 rows */
+3:	move.l	%d0,%d3
 	add.l	%d1,%d0
 	move.l	%d0,%d4
 	tst.l	%d1
+	bpl.s	4f
+	exg	%d3,%d4
+4:	therow	1
+	add.l	68(%sp),%a0
+	lea	DIRTY(%a1),%a1
+	dbra	%d2,3b
+	move.l	60(%sp),%d2
+	bra	.Lrows
+.Lpart:                                         /* part of a row: d5 its height */
+	moveq	#16,%d5
+	sub.l	%d4,%d5
+	cmp.l	%d3,%d5
+	ble.s	1f
+	move.l	%d3,%d5
+1:	move.l	%d1,%d6
+	move.l	%d0,%d3
+	asr.l	#4,%d6
+	add.l	%d5,%d2
+	muls.l	%d5,%d6
+	move.l	%d5,%a5
+	add.l	%d6,%d0
+	lsl.l	#8,%d5
+	move.l	%d0,%d4
+	splat	5,E(5)
+	tst.l	%d1
 	bpl.s	2f
 	exg	%d3,%d4
-2:	therow	1
-	add.l	(%sp),%a0
+2:	move.l	%d0,56(%sp)
+	am	PMUL88,E(5),E(0),E(1)
+	move.l	%d1,60(%sp)
+	therow	0
+	movem.l	56(%sp),%d0-%d1
+	add.l	68(%sp),%a0
 	lea	DIRTY(%a1),%a1
-	dbra	%d2,1b
-	addq.l	#4,%sp
+	bra	.Lrows
+.Ledge_end:
+	move.l	48(%sp),%a2
+	move.l	%d0,(%a2)
 	movem.l	(%sp)+,%d2-%d7/%a2-%a6
 	rts
 
@@ -385,7 +439,39 @@ am_layers:
 	swap	%d0
 	or.w	2(\an,%d0.w),\to
 	.endm
-	.macro	colours how
+	.macro	all_shown
+	.endm
+	.macro	all_hidden                      /* 8 pixels that a hides all, a third of a poster: only their sum counts */
+	amm	LOAD,AI(0),0,E(8)
+	.irp	at,8,16,24,32,40,48,56
+	amd	POR,0,\at,E(8),E(8)
+	.endr
+	fold	E(0),E(9)
+	am	PMUL88,E(10),E(9),E(9)
+	am	POR,E(8),E(9),E(9)              /* a is 0, and stays so */
+	vperm	0x0123,0x0123,E(9),E(9),0
+	swap	%d0
+	tst.w	%d0
+	bne	3f
+	.rept	8
+	next
+	.endr
+	move.w	(%a3),%d2
+	or.w	2(%a3),%d2
+	or.w	4(%a3),%d2
+	swap	%d2
+	move.w	(%a4),%d2
+	or.w	2(%a4),%d2
+	or.w	4(%a4),%d2
+	move.l	%d2,(%a2)+
+	move.l	%d2,(%a2)+
+	move.l	%d2,(%a2)+
+	move.l	%d2,(%a2)+
+	dbra	%d3,1b
+	bra	9f
+3:
+	.endm
+	.macro	colours how,first
 	linestart
 	move.l	%d1,%d3
 	amw	128,E(6)
@@ -394,6 +480,7 @@ am_layers:
 1:	tst.b	(%a1)+
 	beq	4f
 2:	clr.b	-1(%a1)
+	\first
 	.rept	4
 	next
 	lookup	\how,%a3,%d2
@@ -421,7 +508,7 @@ am_layers:
 	.endm
 	.balignw 16,0x4e71
 am_curves:
-	colours	c_index
+	colours	c_index,all_shown
 	.balignw 16,0x4e71
 am_poster:
-	colours	p_index
+	colours	p_index,all_hidden

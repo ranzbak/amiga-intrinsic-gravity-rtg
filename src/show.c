@@ -741,6 +741,7 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 	const float s0 = C(sf_s) * .962f, rot = C(sf_rot), off = C(sf_off), spin = C(sf_spin), tri = C(sf_tri);
 	const u32 step = 3802467328u + (int)(off * (float)(42949672.96f / (2 * PI)));    /* 137.5096 radians, and off / 100 */
 	static int turn_c[TURNS], turn_d[TURNS];                /* an element's size and turn: the map is a blob, here by the square of the distance to it */
+	static u16 map[TURNS];                                  /* the blob itself, 32768 = 1 */
 	struct { int x, y, dx, dy; } set[SETS];                 /* for 1, 3 .. 9 moments: the scale of the first, and from one to the next; y: where the middle is */
 	const float big = H / 2 * COT / -C(sf_z), scale = big * (147.7f / SPAN) * (1 << FX) * 256, wide = W / 2 + 30, high = H / 2 + 60;
 	const float last = (wide * wide + high * high) / (big * big * 1.477f * 1.477f);
@@ -749,7 +750,8 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 	int i, k, fine = 0;
 	u32 a = step * 3 + TURN32(spin * RAD);
 	int x, y;
-	if (!root[3]) { for (k = 0; k < ALL; k++) root[k] = minf(65535, ROOT * sqrt_((float)k) + .5f); for (i = 0; i <= 1024; i++) wave_[i] = round_(32768 * sin_fine(i * (PI / 512))); }
+	if (!root[3]) { for (k = 0; k < ALL; k++) root[k] = minf(65535, ROOT * sqrt_((float)k) + .5f); for (i = 0; i <= 1024; i++) wave_[i] = round_(32768 * sin_fine(i * (PI / 512)));
+		for (i = 0; i < TURNS; i++) map[i] = 32768 * (1 - blob(sqrt_((i + .5f) * (1 / 32.f)), 0, 2.75f, 12.94f)) + .5f; }
 	x = turned(a); y = turned(a + (1u << 30));
 	while (fine < 9 && s0 * big * (2 << fine) < 16384) fine++;
 	for (i = 0; i < SETS; i++) {
@@ -761,7 +763,15 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 	sets(t, half);
 	#define ELEMENT(m, c, d) { const float m_ = m, s_ = s0 * maxf(0, 1 - 1.261f * m_), a_ = (rot - 249.7f * m_) * RAD; c = d = 0; \
 		if (s_ >= .01f) { c = cos_(a_) * s_ * big * (1 << fine); d = sin_(a_) * s_ * big * (1 << fine); } }
-	for (i = 0; i < TURNS; i++) ELEMENT(1 - blob(sqrt_((i + .5f) * (1 / 32.f)), 0, 2.75f, 12.94f), turn_c[i], turn_d[i])
+	{       const int full = s0 * big * (1 << fine), less = full * 1.261f + .5f;
+		const u32 from = TURN32(rot * RAD), by = (u32)(249.7f / 360 * 131072);  /* a turn is 2^32, map[] 2^15 */
+		for (i = 0; i < TURNS; i++) {
+			const int size = full - (int)((u32)less * map[i] >> 15);
+			const u32 a_ = from - map[i] * by;
+			turn_c[i] = turn_d[i] = 0;
+			if (size > 0) { turn_c[i] = turned(a_ + (1u << 30)) * size >> 15; turn_d[i] = turned(a_) * size >> 15; }
+		}
+	}
 	for (k = 3; k < end; k++) {
 		const int r = root[k], X = x * r >> 15, Y = y * r >> 15, sx = X * px_mid >> 8, sy = Y * px_mid >> 8;
 		int mu, mw, c, d, ux, uy, vx, vy, e;

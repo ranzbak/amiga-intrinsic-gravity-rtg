@@ -34,6 +34,8 @@ used an inverting blend, or a curve for each colour.
 - The torus of the halftone leaves out the triangles that face away, and steps from row to row in whole numbers.
 - The striped torus copies its pixels from a table (`shades()`), by their place in a stripe and by how fast the distance changes, which is the
   same for a whole triangle. Its slices are drawn from the far side to the near one, so it needs no depth map; only the outline is looked at again.
+- An edge's rows in a band are one call (`am_edge`).
+- Of a poster, the blocks of 8 pixels that nothing lets through are written black at once (`all_hidden` in `src/ammx.S`).
 - The part of an edge left of the screen costs nothing a line: only its sum matters (`left_of()`).
 - `src/copy.h`: blocks of 8 pixels in one colour that the screen shows already
   are not written to the card again.

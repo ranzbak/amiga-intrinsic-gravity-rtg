@@ -45,8 +45,7 @@ static u32 one(int n)           /* a step; its checksum */
 				if (kind == 3) am_put(q, marks, x & ~4095, (x & ~4095) + (rnd() & 4095), h, &c);
 				else if (kind == 4) am_put(q, marks, x, (x | 4095) + 1 + (rnd() & 4095), h, &c);
 				else if (kind == 5) am_put(q, marks, x, x + 9000 + (rnd() & 0x3ffff), h, &c);
-				else { struct am_edge e = { q, marks, x, kind == 6 ? 1 + (rnd() & 1023) : 5000 + (rnd() & 0xffff), 2, &c, 0, 328 * 8 };
-					e.step = (16u << 20) / e.dx; am_edge(&e); }
+				else { Rec e = { x, kind == 6 ? 1 + (rnd() & 1023) : 5000 + (rnd() & 0xffff), 0, 32, 0, 0 }; am_edge(&e, q, marks, &c, 32, 328 * 8); }
 			}
 			for (i = 0; i < 2 * 2 * 330 + 160; i++) sum = (sum << 1 | sum >> 31) + p[i];
 			for (i = 0; i < 2 * 164; i++) sum = (sum << 1 | sum >> 31) + marks[i];

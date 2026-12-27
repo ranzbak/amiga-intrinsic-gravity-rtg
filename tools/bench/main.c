@@ -21,13 +21,16 @@ static void *big(unsigned long n)
 }
 static const float when_[] = { TIMES };
 #ifdef CHECK    /* a small picture of each time, by the loops in C and in AMMX: how many pairs of pixels differ */
-static u32 kept[2][64][80], differ;
+#ifndef CHECK_W    /* 640 for the ribbons, 135 to 157 s: they enlarge a picture 320 wide */
+#define CHECK_W 160
+#endif
+static u32 kept[2][64][CHECK_W / 2], differ;
 static void row(int y, const u32 *s) { int n; for (n = 0; n < W / 2; n++) kept[ammx][y][n] = s[n]; }
 __attribute__((used, externally_visible)) int main(void)
 {
 	unsigned i, n;
 	if (!show_init(big, 0)) return 1;
-	draw_size(160, 64);
+	draw_size(CHECK_W, 64);
 	for (i = 0; i < sizeof when_ / sizeof *when_; i++) {
 		for (ammx = 0; ammx < 2; ammx++) if (when_[i] < 0) show_card(when_[i] < -1, .7f, row); else show_frame(when_[i], row);
 		for (n = 0; n < sizeof kept[0] / 4; n++) if (kept[0][0][n] != kept[1][0][n]) if (!differ++) {       /* the first: where, the C one, the AMMX one */

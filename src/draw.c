@@ -1,12 +1,9 @@
 #include "draw.h"
-#include "ammx.h"
 #ifdef BENCH
 void stamp(void);
 #endif
 
-/* A record is an edge, or a disc (col & DISC). It hangs in the list of the band where it starts, and moves on to the
-   next band with what is left of it. */
-typedef struct { int x, dx; s16 y0, y1; u16 next, col; } Rec;   /* x: 1/4096 pixel, dx: a row; y: 1/16 row; disc: dx its radius, y1 its middle */
+#include "ammx.h"
 enum { DISC = 0x8000, STAMP = 0x4000, NCOL = 64 };
 /* A small disc is drawn once for each size, in 1/16 pixel, and place within a pixel, in 1/8, and kept as what it adds: for each row a
    count, then for each pixel its place from 8 pixels left of the middle on, in bytes, << 16, and the difference, 4096 = 1.0, a multiple of 64. Its
@@ -394,21 +391,14 @@ INLINE void band_of(int b, int k0, int k1)
 				const int far_ = ((r->dx < 0 ? -r->dx : r->dx) >> 4) + 1 << bs + 4;     /* it goes no farther in a band */
 				if (x >= far_ && x + far_ < W << FX) { x = ch >= 0 ? edge_in1(q->c + ch, m, x, r->dx, y, till, c->c + ch) : edge_in3(q->c + 1, m, x, r->dx, y, till, c->c + 1); y = till; }
 			}
+#ifdef __mc68000__
+			if (ammx) {             /* all its rows at once, when they are on the screen */
+				const int end_ = x + (r->dx >> 4) * (till - y);         /* or up to 64 further */
+				if (x >= 0 && end_ >= 0 && x < W << FX && end_ < (W << FX) - 64) { am_edge(r, q, m, c, till, stride * 8); x = r->x; y = till; }
+			}
+#endif
 			while (y < till) {
 				int h = 16 - (y & 15), nx;
-#ifdef __mc68000__
-				if (ammx && h == 16 && y + 16 <= till) {        /* all whole rows at once, when they are on the screen */
-					struct am_edge e;
-					e.n = till - y >> 4; nx = x + e.n * r->dx;
-					if (x >= 0 && nx >= 0 && x < W << FX && nx < W << FX) {
-						e.p = q; e.m = m; e.x = x; e.dx = r->dx; e.c = c;
-						e.step = r->dx ? (16u << 20) / (u32)(r->dx < 0 ? -r->dx : r->dx) : 0; e.stride = stride * 8;
-						am_edge(&e);
-						y += e.n * 16; x = nx; q += e.n * stride; m += e.n * sizeof dirty[0];
-						continue;
-					}
-				}
-#endif
 				if (y + h > till) h = till - y;
 				nx = x + (h == 16 ? r->dx : (r->dx >> 4) * h);
 				PUT(q, m, x, nx, h, c);
