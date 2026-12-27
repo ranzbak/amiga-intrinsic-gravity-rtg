@@ -14,8 +14,9 @@ static int pooled = 1, stamps[SMALL_R + 1][8][8];
 
 int W, H;
 static int low;                         /* the lines to draw: H, or half of them */
-static int bs;                          /* a band is 1 << bs lines: 21 KB, to fit the data cache beside the rest */
-void draw_size(int w, int h) { W = w; H = low = h; bs = w > MAXW / 2 ? 1 : 2; }
+static int bs;                          /* a band is 1 << bs lines: 42 KB, to fit the data cache beside the rest */
+static void lines(int n) { low = n; bs = W > MAXW / 2 || n & 7 ? 2 : 3; }
+void draw_size(int w, int h) { W = w; H = h; lines(h); }
 u16 curve[1024][2][4] __attribute__((aligned(16)));
 struct tone tone __attribute__((aligned(16)));
 int ammx;                               /* 1: the loops in AMMX */
@@ -498,7 +499,7 @@ static void one_line(int y, int mode, const Px *bg, u32 *out)
 	}
 }
 
-void draw_half(void) { low = H / 2; }
+void draw_half(void) { lines(H / 2); }
 void draw_all(int mode, const Px *bg, Row *row)
 {
 	u32 *const line = draw_line;
@@ -523,7 +524,7 @@ void draw_all(int mode, const Px *bg, Row *row)
 		}
 	}
 	left[low].l[0] = left[low].l[1] = 0; left[low + 1] = left[low];
-	nrec = 1; low = H;
+	nrec = 1; lines(H);
 }
 
 /* -------------------------------------------------------------------------- numbers */

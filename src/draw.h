@@ -17,7 +17,7 @@ typedef union { s16 c[4]; u32 l[2]; } Px;
 
 extern int W, H;               /* the picture: 640 x 360, or 1280 x 720 */
 void draw_size(int w, int h);
-enum { MAXW = 1280, MAXH = 720, STRIDE = MAXW + 8, BAND = 4, FX = 12, MAXREC = 60000, MAXKEPT = 3000 };
+enum { MAXW = 1280, MAXH = 720, STRIDE = MAXW + 8, BAND = 8, FX = 12, MAXREC = 60000, MAXKEPT = 3000 };
 
 /* how a sum becomes a colour */
 enum { GREY,                   /* r, clamped to 0..1 */
