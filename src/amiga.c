@@ -1,5 +1,6 @@
 /* Intrinsic Gravity on the Amiga: a Picasso96 screen of 16 bits with the OS alive, the music from a CIA timer, and the way out.
    From amiga-ink and mesh-amiga. */
+#pragma pack(push, 2)                           /* -malign-int is for our own: the system's structures have longs at any even address */
 #include <exec/exec.h>
 #include <exec/execbase.h>
 #include <dos/dosextens.h>
@@ -15,6 +16,7 @@
 #include <proto/graphics.h>
 #include <proto/cia.h>
 #include <proto/timer.h>
+#pragma pack(pop)
 #include "draw.h"
 #include "show.h"
 #include "copy.h"

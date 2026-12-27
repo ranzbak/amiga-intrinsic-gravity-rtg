@@ -787,7 +787,7 @@ static void tri_band(int b)
 {
 	const int stride = W + 2 * MARGIN;
 	/* of the last triangle; the copies of one follow each other. To the corners, 32768 = 1: each looks away from a side; and the box */
-	int ux[3], uy[3], left_ = 0, right_ = 0, top = 0, bottom = 0, half = 0, few = 0;
+	int ux[3] = { 0 }, uy[3] = { 0 }, left_ = 0, right_ = 0, top = 0, bottom = 0, half = 0, few = 0;
 	u32 was = 0;
 	int n = tri_head[b], i;
 	struct am_tri t = { 0 };
