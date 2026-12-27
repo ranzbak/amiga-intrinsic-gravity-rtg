@@ -42,7 +42,7 @@ __attribute__((used, externally_visible)) int main(void)
 	return differ ? 3 : 0;
 }
 #else
-static u32 was[MAXH * MAXW / 8];
+static u8 was[MAXH * MAXW / 8];
 static __attribute__((noinline)) void row(int y, const u32 *s)
 {
 #ifndef NOCOPY
@@ -59,7 +59,6 @@ __attribute__((used, externally_visible)) int main(void)
 #ifndef NOAMMX
 	ammx = 1;
 #endif
-	for (i = 0; i < W * H / 8; i++) was[i] = MIXED;
 	for (i = 0; i < sizeof when_ / sizeof *when_; i++) { stamp(); if (when_[i] < 0) show_card(when_[i] < -1, 1, row); else show_frame(when_[i], row); stamp(); }
 	return draw_lost ? 2 : 0;
 }

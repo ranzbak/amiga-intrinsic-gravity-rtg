@@ -196,22 +196,23 @@ static void fps_set(int n)                      /* in tenths */
 }
 
 static UBYTE *to; static long tobpr; static int pc;
-static u32 *was[3], *to_was;                    /* copy.h: what each screen shows */
+static u8 *was[3], *to_was;                     /* copy.h: what each screen shows */
 static int timed; static ULONG copying;         /* STATS: E clock ticks spent on the way to the screen */
 static void row_rtg(int y, const u32 *s)        /* a line to the card; pc: its 16 bit pixels are little endian */
 {
 	ULONG *d = (ULONG *)(to + y * tobpr);
 	const int wide = W / 320, line = y / (2 * wide) - 1;    /* longs a dot; the counter's line */
-	const ULONG t0 = timed ? eclock() : 0;
+	const int timing = timed && !(y & 7);           /* one line of 8: reading the clock takes a while itself */
+	const ULONG t0 = timing ? eclock() : 0;
 	int n, i;
 	if (pc) for (n = W / 2; n; n--) { ULONG v = *s++; __asm__("rol%.w #8,%0\n swap %0\n rol%.w #8,%0\n swap %0" : "+d"(v)); *d++ = v; }
 	else to_card((u32 *)d, s, to_was + y * (W / 8), W / 8);
 	if (fps_on && (unsigned)line < 7) {
 		d = (ULONG *)(to + y * tobpr) + W / 2 - 17 * wide;
 		for (n = 15; n >= 0; n--) for (i = 0; i < wide; i++) *d++ = fps_bits[line] >> n & 1 ? ~0UL : 0;
-		for (i = W / 8 - 5 * wide; i < W / 8; i++) to_was[y * (W / 8) + i] = MIXED;
+		for (i = W / 8 - 5 * wide; i < W / 8; i++) to_was[y * (W / 8) + i] = 0;
 	}
-	if (timed) copying += eclock() - t0;
+	if (timing) copying += 8 * (eclock() - t0);
 }
 
 static const struct { float from; const char *name; } scenes[] = { SHOW_SCENES };
@@ -242,8 +243,7 @@ static __attribute__((noinline)) const char *run(int hires, int stats, long from
 	if (!mod_init(chipmod, smp)) return "Bad module.";
 	if (!show_init(big, hires)) return "Not enough memory.";
 	for (b = 0; b < 3; b++) {
-		if (!(was[b] = big(W * H / 8 * 4L))) return "Not enough memory.";
-		for (i = 0; i < W * H / 8; i++) was[b][i] = MIXED;
+		if (!(was[b] = big(W * H / 8))) return "Not enough memory.";
 	}
 	b = 0;
 	blank = AllocVec(12, MEMF_CHIP | MEMF_CLEAR);
