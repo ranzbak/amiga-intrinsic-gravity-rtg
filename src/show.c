@@ -107,7 +107,7 @@ static void copies(float *at_, int slot, int n, float t, float half)    /* n mom
 	for (i = 0; i < n; i++) {
 		int v;
 		a += 1 - .8f * fabs_((2 * i + 1 - n) / (float)n);
-		v = round_(256 * a / sum);
+		v = 4 * round_(64 * a / sum);           /* a multiple of 4: for the small discs, see draw.c */
 		at_[i] = t + half * ((2 * i + 1 - n) / (float)n);
 		colour(slot + i, v - was, v - was, v - was, v - was);   /* GREY and XOR look at r, but the AMMX loops do all four alike */
 		was = v;

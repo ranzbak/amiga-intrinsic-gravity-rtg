@@ -32,7 +32,7 @@ extern int ammx;
 
 void draw_init(void *mem, int big);     /* big: 1280 x 720; DRAW_MEM bytes, on a multiple of 16 */
 extern u32 *draw_line;
-#define DRAW_MEM (MAXREC * 16 + MAXW * 2 + 16 + (BAND * STRIDE + 2) * 8 + 64)
+#define DRAW_MEM (MAXREC * 16 + MAXW * 2 + 16 + (BAND * STRIDE + 2) * 8 + (1 << 21) + 64)
 void colour(int n, int a, int r, int g, int b);         /* colour n < 64; 256 = 1.0 */
 #define NEG 64                  /* col + NEG: takes the colour away */
 void poly(const V2 *p, int n, int col);                 /* clockwise on the screen adds, the other way round subtracts */

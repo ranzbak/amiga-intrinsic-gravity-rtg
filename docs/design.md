@@ -27,6 +27,9 @@ used an inverting blend, or a curve for each colour.
 - A mark for each 8 pixels tells where something was added. Between marks the colour is constant.
 - What there are thousands of is worked out in fixed point: grids of dots (`blur_cells()`, `blur_dot()` in `src/show.c`), the
   sunflower's triangles (`poly_fixed()`). Floats in a row make this core wait for each result.
+- A dot of up to 7.5 pixels is drawn once for each size (in 1/16 pixel) and place within a pixel (in 1/8) and kept as the numbers it adds; from
+  then on it is only added in (`new_stamp()`, `am_stamp`). The grids turn, zoom and change their dots' sizes, so whole tiles do not repeat, but
+  dots do. The stamps take 1.5 MB in the end; when their 2 MB are full, or at the edge of the screen, a dot is drawn as before.
 - The stripes are the same turned half round, so half the picture is drawn and the other half is its mirror (`draw_half()`).
 - The two toruses leave out the triangles that face away, and step from row to row in whole numbers. The striped one needs no depth map:
   its picture is the distance.

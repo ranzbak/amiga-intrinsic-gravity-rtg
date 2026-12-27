@@ -51,7 +51,7 @@
 	.endm
 
 	.text
-	.globl	am_edge, am_put, am_grey, am_xor, am_masked, am_layers, am_curves, am_poster
+	.globl	am_stamp, am_edge, am_put, am_grey, am_xor, am_masked, am_layers, am_curves, am_poster
 
 /* one row of an edge: from d3 (left) to d4, 1/4096 pixel, both on the screen; E0 the colour, E1 the colour times the row's
    height, E5 the height times 256; d7 = 12; the line's sums at (a0), its dirty bytes at (a1).
@@ -194,6 +194,32 @@ am_edge:
 	dbra	%d2,1b
 	addq.l	#4,%sp
 	movem.l	(%sp)+,%d2-%d7/%a2-%a6
+	rts
+
+	/* (const int *s, Px *p, int rows, int stride, const Px *c): rows of a small disc; gives the next row's s */
+	.balignw 16,0x4e71
+am_stamp:
+	movem.l	%d2/%d4/%a2,-(%sp)
+	movem.l	16(%sp),%a0-%a1
+	movem.l	24(%sp),%d0/%d4
+	move.l	32(%sp),%a2
+	amm	LOAD,AI(2),0,E(0)
+1:	move.l	(%a0)+,%d1
+	subq.w	#1,%d1
+	bmi.s	3f
+2:	move.l	(%a0)+,%d2              /* its place, the difference */
+	splat	2,E(2)
+	swap	%d2
+	am	PMUL88,E(2),E(0),E(2)
+	lea	(%a1,%d2.w),%a2
+	amm	PADDW,AI(2),E(2),E(2)
+	amm	STORE,AI(2),E(2),0
+	dbra	%d1,2b
+3:	add.l	%d4,%a1
+	subq.l	#1,%d0
+	bne.s	1b
+	move.l	%a0,%d0
+	movem.l	(%sp)+,%d2/%d4/%a2
 	rts
 
 	/* (Px *p, u8 *m, int left, int right, int h, const Px *c): one row, h/16 high */

@@ -7,7 +7,13 @@ void stamp(void);
 /* A record is an edge, or a disc (col & DISC). It hangs in the list of the band where it starts, and moves on to the
    next band with what is left of it. */
 typedef struct { int x, dx; s16 y0, y1; u16 next, col; } Rec;   /* x: 1/4096 pixel, dx: a row; y: 1/16 row; disc: dx its radius, y1 its middle */
-enum { DISC = 0x8000, NCOL = 64 };
+enum { DISC = 0x8000, STAMP = 0x4000, NCOL = 64 };
+/* A small disc is drawn once for each size, in 1/16 pixel, and place within a pixel, in 1/8, and kept as what it adds: for each row a
+   count, then for each pixel its place from 8 pixels left of the middle on, in bytes, << 16, and the difference, 4096 = 1.0, a multiple of 64. Its
+   record: x: the middle's pixel, | the first and the last pixel << 16 and << 24; dx: the next row in pool[]; y0, y1: whole rows */
+enum { SMALL_R = 120, POOL = 1 << 19 };
+static int *pool;
+static int pooled = 1, stamps[SMALL_R + 1][8][8];
 
 int W, H;
 static int low;                         /* the lines to draw: H, or half of them */
@@ -24,6 +30,7 @@ long tally[6];
 #endif
 static Rec *rec;
 u32 *draw_line;                         /* a line of the picture, on a multiple of 16: Amiga static data are not */
+static u16 circle[257];                 /* half a chord: by the square of the height over the radius */
 static Px *band;                        /* a band's lines of sums, all zero between uses */
 static u8 dirty[BAND][STRIDE / 8 + 3] __attribute__((aligned(4)));  /* a byte for each 8 pixels: something was added there */
 static u16 head[MAXH / 2 + 1];
@@ -34,11 +41,14 @@ static signed char only[NCOL];          /* the one channel it has, or -1 */
 static void waves(void);
 void draw_init(void *mem, int big)
 {
+	int i;
+	for (i = 0; i < 257; i++) circle[i] = 32768 * sqrt_(1 - minf(i + .5f, 256) / 256.f) + .5f;
 	waves();
 	draw_size(big ? MAXW : MAXW / 2, big ? MAXH : MAXH / 2);
 	rec = mem;
 	draw_line = (u32 *)(rec + MAXREC);
 	band = (Px *)(draw_line + MAXW / 2 + 4);
+	pool = (int *)(band + BAND * STRIDE + 2);
 	nrec = 1;
 }
 void colour(int n, int a, int r, int g, int b)
@@ -164,10 +174,24 @@ static __attribute__((noinline)) void big_disc(int x, int y, int r, int col)
 	for (i = 0; i < 96; i++) { p[i].x = x * (1.f / (1 << FX)) + k * cos_(i * (2 * PI / 96)); p[i].y = y * (1.f / (1 << FX)) + k * sin_(i * (2 * PI / 96)); }
 	poly(p, 96, col);
 }
+static int new_stamp(int r, int fx, int fy);
 void disc_fixed(int x, int y, int r, int col)
 {
+	enum { ONE = 1 << FX };
+	const Px *c = pal + 2 * (col & 63);
 	int y0;
 	Rec *d;
+	if (r <= SMALL_R << FX - 4 && x - r >= ONE && y - r >= ONE && x + r <= W - 1 << FX && y + r <= low - 2 << FX && !((c->l[0] | c->l[1]) & 0x30003)) {
+		const int R = r + 128 >> FX - 4, X = x + 256 >> FX - 3, Y = y + 256 >> FX - 3;
+		int at = stamps[R][Y & 7][X & 7];
+		if (at || (at = new_stamp(R, X & 7, Y & 7))) {
+			const int *s = pool + at;       /* its first row, its rows, its first and last pixel */
+			y0 = (Y >> 3) + s[0] << 4;
+			if (!(d = new_rec(y0))) return;
+			d->x = X >> 3 | s[2] << 16 | s[3] << 24; d->dx = at + 4; d->y0 = y0; d->y1 = y0 + (s[1] << 4); d->col = 2 * (col & 63) + (col >> 6) | STAMP;
+			return;
+		}
+	}
 	if (x - r >= W << FX || x + r <= 0 || y - r >= low << FX || y + r <= 0) return;
 	if (r > 250 << FX) { big_disc(x, y, r, col); return; }
 	y0 = y <= r ? 0 : y - r >> FX - 4;
@@ -218,7 +242,6 @@ INLINE void put(Px *p, u8 *m, int x, int nx, int h, const Px *c, int k0, int k1)
 		}
 	}
 }
-static u16 circle[257];                 /* half a chord: by the square of the height over the radius */
 /* The same without AMMX for what is wholly on the screen, nearly everything: few numbers at a time, so that they stay in registers.
    p: the first channel of the row's first pixel; col: n colours; step: (h << 20) / (xb - xa) where that is known, or 0 */
 INLINE void put_in(s16 *p, u8 *m, int xa, int xb, int h, const int *col, int n, int step)
@@ -261,9 +284,9 @@ INLINE int edge_in(s16 *p, u8 *m, int x, int dx, int y, int till, const s16 *c, 
 }
 static __attribute__((noinline)) int edge_in1(s16 *p, u8 *m, int x, int dx, int y, int till, const s16 *c) { return edge_in(p, m, x, dx, y, till, c, 1); }
 static __attribute__((noinline)) int edge_in3(s16 *p, u8 *m, int x, int dx, int y, int till, const s16 *c) { return edge_in(p, m, x, dx, y, till, c, 3); }
-static __attribute__((noinline)) int disc_in(const Rec *r, s16 *p, u8 *m, int y, int till, int col)   /* one of less than 16 pixels, in one channel */
+static __attribute__((noinline)) int disc_in(const Rec *r, s16 *p, u8 *m, int stride, int y, int till, int col)   /* one of less than 16 pixels, in one channel */
 {
-	const int R = r->dx, R16 = R >> FX - 4, inv2 = (256 << 16) / (R16 * R16 | !R16), x = r->x, mid = r->y1, stride = 4 * (W + 8);
+	const int R = r->dx, R16 = R >> FX - 4, inv2 = (256 << 16) / (R16 * R16 | !R16), x = r->x, mid = r->y1;
 	const int neg = -col;
 	int w;
 	#define CHORD_IN(y) ({ const int d_ = (y) - mid, i_ = (int)((u32)(d_ * d_) * inv2 >> 16); i_ >= 256 ? 0 : (int)((R >> 4) * circle[i_] >> 11); })
@@ -281,6 +304,42 @@ static __attribute__((noinline)) int disc_in(const Rec *r, s16 *p, u8 *m, int y,
 	}
 	return y;
 }
+static __attribute__((noinline)) int new_stamp(int r, int fx, int fy)
+{
+	enum { WIDE = 20 };
+	static s16 sums[18][WIDE * 4];
+	static u8 marks[18][sizeof dirty[0]];
+	const Rec d = { (8 << FX) + (fx << FX - 3), r << FX - 4, 0, 8 * 16 + fy * 2, 0, 0 };
+	const int from = d.y1 - r, till = d.y1 + r + 1, top = from >> 4, end = till + 15 >> 4;
+	int *s = pool + pooled, *q = s + 4;
+	int x, y, a = WIDE, b = 0;
+	if (pooled > POOL - 18 * (1 + WIDE) - 4) return 0;
+	disc_in(&d, sums[top], marks[0], WIDE * 4, from, till, 256);
+	for (y = top; y < end; y++) {
+		int *const n = q++;
+		int sum = 0, was = 0;
+		*n = 0;
+		for (x = 7 - (r >> 4); x < 11 + (r >> 4); x++) {
+			const int now = (sum += sums[y][4 * x]) + 32 & ~63;
+			sums[y][4 * x] = 0;
+			if (now == was) continue;
+			*q++ = (int)sizeof(Px) * x << 16 | (u16)(now - was); was = now; ++*n;
+			if (x < a) a = x;
+			if (x > b) b = x;
+		}
+	}
+	s[0] = top - 8; s[1] = end - top; s[2] = a; s[3] = b;
+	x = pooled; pooled = q - pool;
+	return stamps[r][fy][fx] = x;
+}
+INLINE const int *stamp_in(const int *s, s16 *p, int rows, int stride, int c)
+{
+	for (; rows; rows--, p += stride) {
+		int n = *s++;
+		for (; n; n--) { const int v = *s++; *(s16 *)((char *)p + (v >> 16)) += (s16)v * (s16)c >> 8; }
+	}
+	return s;
+}
 /* PUT: a colour with one channel costs only that one */
 #define PUT(p, m, x, nx, h, c) do { if (k0 < k1 && one >= 0) put(p, m, x, nx, h, c, one, one); else put(p, m, x, nx, h, c, k0, k1); } while (0)
 INLINE void band_of(int b, int k0, int k1)
@@ -290,20 +349,31 @@ INLINE void band_of(int b, int k0, int k1)
 	while (n) {
 		Rec *r = rec + n;
 		const int next = r->next, stop = r->col & DISC ? r->y1 + (r->dx >> (FX - 4)) + 1 : r->y1, till = stop < end ? stop : end;
-		const Px *c = pal + (r->col & ~DISC);
-		const int one = only[(r->col & ~DISC) >> 1];
+		const Px *c = pal + (r->col & 2 * NCOL - 1);
+		const int one = only[(r->col & 2 * NCOL - 1) >> 1];
 		const int ch = k0 == k1 ? k0 : one;      /* its only channel, or -1 */
 		int y = r->y0;
 		Px *q = band + (y >> 4 & bm) * stride;  /* the row */
 		u8 *m = dirty[y >> 4 & bm];
 		COUNT(0);
-		if (r->col & DISC) {
+		if (r->col & STAMP) {
+			const int rows = till - y >> 4, x = r->x & 0xffff, a = x - 8 + (r->x >> 16 & 255), e = x - 8 + (r->x >> 24), i = a >> 3, j = a + e >> 4, l = e >> 3;
+			const int *s = pool + r->dx, *to = s;
+			int k;
+			for (k = 0; k < rows; k++, m += sizeof dirty[0]) m[i] = m[j] = m[l] = 1;
+			q += x - 8;
+#ifdef __mc68000__
+			if (ammx) to = am_stamp(s, q, rows, stride * 8, c); else
+#endif
+			for (k = ch < 0 ? k0 : ch; k <= (ch < 0 ? k1 : ch); k++) to = stamp_in(s, q->c + k, rows, 4 * stride, c->c[k]);
+			r->dx = to - pool; y = till;
+		} else if (r->col & DISC) {
 			/* rows from chord to chord; a cut at the middle, the widest place */
 			const int R = r->dx, R16 = R >> FX - 4, little = R16 < 256;     /* most are little: whole numbers will do */
 			const float inv = little ? 0 : 16.f / R16;
 			const int inv2 = little ? (256 << 16) / (R16 * R16 | !R16) : 0;
 			int w;
-			if (!ammx && little && ch >= 0 && r->x >= R && r->x + R < W << FX) y = disc_in(r, q->c + ch, m, y, till, c->c[ch]);
+			if (!ammx && little && ch >= 0 && r->x >= R && r->x + R < W << FX) y = disc_in(r, q->c + ch, m, 4 * stride, y, till, c->c[ch]);
 			#define CHORD(y) ({ const int d_ = (y) - r->y1; const float q_ = little ? 0 : d_ * inv; \
 				const int i_ = little ? (int)((u32)(d_ * d_) * inv2 >> 16) : (int)(q_ * q_); i_ >= 256 ? 0 : (int)((R >> 4) * circle[i_] >> 11); })
 			w = CHORD(y);
@@ -439,7 +509,6 @@ void draw_all(int mode, const Px *bg, Row *row)
 	stamp();                                /* tools/bench: the shapes are ready */
 #endif
 	sum = *bg;
-	if (!circle[0]) for (b = 0; b < 257; b++) circle[b] = 32768 * sqrt_(1 - minf(b + .5f, 256) / 256.f) + .5f;
 	for (b = 0; b < low >> bs; b++) {
 		one_band(b, mode);
 		head[b] = 0;
