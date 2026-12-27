@@ -705,8 +705,9 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 	const int px_mid = scale, right = (int)wide << FX, low_ = (int)high << FX;
 	int i, k, fine = 0;
 	u32 a = step * 3 + TURN32(spin * RAD);
-	int x = turned(a), y = turned(a + (1u << 30));
+	int x, y;
 	if (!root[3]) { for (k = 0; k < ALL; k++) root[k] = minf(65535, ROOT * sqrt_((float)k) + .5f); for (i = 0; i <= 1024; i++) wave_[i] = round_(32768 * sin_fine(i * (PI / 512))); }
+	x = turned(a); y = turned(a + (1u << 30));
 	while (fine < 9 && s0 * big * (2 << fine) < 16384) fine++;
 	for (i = 0; i < SETS; i++) {
 		const int m = 2 * i + 1;

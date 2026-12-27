@@ -27,7 +27,7 @@ __attribute__((used, externally_visible)) int main(void)
 {
 	unsigned i, n;
 	if (!show_init(big, 0)) return 1;
-	W = 160; H = 64;
+	draw_size(160, 64);
 	for (i = 0; i < sizeof when_ / sizeof *when_; i++) {
 		for (ammx = 0; ammx < 2; ammx++) if (when_[i] < 0) show_card(when_[i] < -1, .7f, row); else show_frame(when_[i], row);
 		for (n = 0; n < sizeof kept[0] / 4; n++) if (kept[0][0][n] != kept[1][0][n]) if (!differ++) {       /* the first: where, the C one, the AMMX one */

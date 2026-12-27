@@ -219,6 +219,68 @@ INLINE void put(Px *p, u8 *m, int x, int nx, int h, const Px *c, int k0, int k1)
 	}
 }
 static u16 circle[257];                 /* half a chord: by the square of the height over the radius */
+/* The same without AMMX for what is wholly on the screen, nearly everything: few numbers at a time, so that they stay in registers.
+   p: the first channel of the row's first pixel; col: n colours; step: (h << 20) / (xb - xa) where that is known, or 0 */
+INLINE void put_in(s16 *p, u8 *m, int xa, int xb, int h, const int *col, int n, int step)
+{
+	const int ia = xa >> FX, ib = xb >> FX;
+	int k;
+	p += 4 * ia;
+	if (ia == ib) {
+		const int f = h * (8192 - (xa & 4095) - (xb & 4095)) >> 5;
+		m[ia >> 3] = 1; m[(ia + 1) >> 3] = 1;
+		for (k = 0; k < n; k++) { const int v = col[k] * f >> 8; p[k] += v; p[k + 4] += col[k] * h - v; }
+	} else {
+		const int a = 4096 - (xa & 4095), b = xb & 4095, full = h << 8;
+		int last[3], t, cov, i;
+		if (!step) step = (h << 20) / (xb - xa);
+		for (i = ia >> 3; i <= (ib + 1) >> 3; i++) m[i] = 1;
+		t = (int)((u32)step * a >> 12); cov = t * a >> 13; t += step >> 1;
+		if (cov > full) cov = full;
+		for (k = 0; k < n; k++) p[k] += last[k] = col[k] * cov >> 8;
+		for (i = ib - ia - 1; i; i--, t += step) {
+			cov = t > full ? full : t;
+			p += 4;
+			for (k = 0; k < n; k++) { const int v = col[k] * cov >> 8; p[k] += v - last[k]; last[k] = v; }
+		}
+		p += 4; cov = full - ((int)((u32)step * b >> 12) * b >> 13);
+		for (k = 0; k < n; k++) { const int v = col[k] * cov >> 8; p[k] += v - last[k]; p[k + 4] += col[k] * h - v; }
+	}
+}
+INLINE int edge_in(s16 *p, u8 *m, int x, int dx, int y, int till, const s16 *c, int n)
+{
+	const int col[3] = { c[0], n > 1 ? c[1] : 0, n > 1 ? c[2] : 0 }, stride = 4 * (W + 8), whole = dx ? (16 << 20) / (dx < 0 ? -dx : dx) : 0;
+	while (y < till) {
+		int h = 16 - (y & 15), nx;
+		if (y + h > till) h = till - y;
+		nx = x + (h == 16 ? dx : (dx >> 4) * h);
+		put_in(p, m, x < nx ? x : nx, x < nx ? nx : x, h, col, n, h == 16 ? whole : 0);
+		x = nx; y += h; p += stride; m += sizeof dirty[0];
+	}
+	return x;
+}
+static __attribute__((noinline)) int edge_in1(s16 *p, u8 *m, int x, int dx, int y, int till, const s16 *c) { return edge_in(p, m, x, dx, y, till, c, 1); }
+static __attribute__((noinline)) int edge_in3(s16 *p, u8 *m, int x, int dx, int y, int till, const s16 *c) { return edge_in(p, m, x, dx, y, till, c, 3); }
+static __attribute__((noinline)) int disc_in(const Rec *r, s16 *p, u8 *m, int y, int till, int col)   /* one of less than 16 pixels, in one channel */
+{
+	const int R = r->dx, R16 = R >> FX - 4, inv2 = (256 << 16) / (R16 * R16 | !R16), x = r->x, mid = r->y1, stride = 4 * (W + 8);
+	const int neg = -col;
+	int w;
+	#define CHORD_IN(y) ({ const int d_ = (y) - mid, i_ = (int)((u32)(d_ * d_) * inv2 >> 16); i_ >= 256 ? 0 : (int)((R >> 4) * circle[i_] >> 11); })
+	w = CHORD_IN(y);
+	while (y < till) {
+		int h = 16 - (y & 15), nw, a, b, step;
+		if (y < mid && y + h > mid) h = mid - y;
+		if (y + h > till) h = till - y;
+		nw = CHORD_IN(y + h);
+		a = w < nw ? w : nw; b = w < nw ? nw : w;
+		step = b - a > 1024 ? (h << 20) / (b - a) : 0;      /* a steep one mostly stays in a pixel and needs none */
+		put_in(p, m, x - b, x - a, h, &col, 1, step); put_in(p, m, x + a, x + b, h, &neg, 1, step);
+		y += h; w = nw;
+		if (!(y & 15)) { p += stride; m += sizeof dirty[0]; }
+	}
+	return y;
+}
 /* PUT: a colour with one channel costs only that one */
 #define PUT(p, m, x, nx, h, c) do { if (k0 < k1 && one >= 0) put(p, m, x, nx, h, c, one, one); else put(p, m, x, nx, h, c, k0, k1); } while (0)
 INLINE void band_of(int b, int k0, int k1)
@@ -230,6 +292,7 @@ INLINE void band_of(int b, int k0, int k1)
 		const int next = r->next, stop = r->col & DISC ? r->y1 + (r->dx >> (FX - 4)) + 1 : r->y1, till = stop < end ? stop : end;
 		const Px *c = pal + (r->col & ~DISC);
 		const int one = only[(r->col & ~DISC) >> 1];
+		const int ch = k0 == k1 ? k0 : one;      /* its only channel, or -1 */
 		int y = r->y0;
 		Px *q = band + (y >> 4 & bm) * stride;  /* the row */
 		u8 *m = dirty[y >> 4 & bm];
@@ -240,6 +303,7 @@ INLINE void band_of(int b, int k0, int k1)
 			const float inv = little ? 0 : 16.f / R16;
 			const int inv2 = little ? (256 << 16) / (R16 * R16 | !R16) : 0;
 			int w;
+			if (!ammx && little && ch >= 0 && r->x >= R && r->x + R < W << FX) y = disc_in(r, q->c + ch, m, y, till, c->c[ch]);
 			#define CHORD(y) ({ const int d_ = (y) - r->y1; const float q_ = little ? 0 : d_ * inv; \
 				const int i_ = little ? (int)((u32)(d_ * d_) * inv2 >> 16) : (int)(q_ * q_); i_ >= 256 ? 0 : (int)((R >> 4) * circle[i_] >> 11); })
 			w = CHORD(y);
@@ -256,6 +320,10 @@ INLINE void band_of(int b, int k0, int k1)
 			}
 		} else {
 			int x = r->x;
+			if (!ammx && (ch >= 0 || k0 == 1) && x >= 0 && x < W << FX && r->dx < 1 << 24 && r->dx > -(1 << 24)) {
+				const int far_ = ((r->dx < 0 ? -r->dx : r->dx) >> 4) + 1 << bs + 4;     /* it goes no farther in a band */
+				if (x >= far_ && x + far_ < W << FX) { x = ch >= 0 ? edge_in1(q->c + ch, m, x, r->dx, y, till, c->c + ch) : edge_in3(q->c + 1, m, x, r->dx, y, till, c->c + 1); y = till; }
+			}
 			while (y < till) {
 				int h = 16 - (y & 15), nx;
 #ifdef __mc68000__
