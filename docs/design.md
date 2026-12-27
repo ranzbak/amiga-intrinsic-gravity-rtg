@@ -26,7 +26,10 @@ used an inverting blend, or a curve for each colour.
 - Edges hang in lists by bands of 4 lines (2 with HIRES), so that the sums of a band stay in the data cache.
 - A mark for each 8 pixels tells where something was added. Between marks the colour is constant.
 - What there are thousands of is worked out in fixed point: grids of dots (`blur_cells()`, `blur_dot()` in `src/show.c`), the
-  sunflower's triangles (`poly_fixed()`). Floats in a row make this core wait for each result.
+  sunflower. Floats in a row make this core wait for each result.
+- The sunflower's triangles are no outlines. They are small and black, and black where they overlap, so `am_tri` works out from the distances to
+  the three sides how much of each pixel one covers, 8 pixels at a time, and takes that off a band of brightness, a byte a pixel.
+  Only the corners differ from the exact picture, by some grey levels. The middle one is an outline once it is large.
 - A dot of up to 7.5 pixels is drawn once for each size (in 1/16 pixel) and place within a pixel (in 1/8) and kept as the numbers it adds; from
   then on it is only added in (`new_stamp()`, `am_stamp`). The grids turn, zoom and change their dots' sizes, so whole tiles do not repeat, but
   dots do. The stamps take 1.5 MB in the end; when their 2 MB are full, or at the edge of the screen, a dot is drawn as before.

@@ -3,6 +3,10 @@
 #include "draw.h"
 #include "show.h"
 #include "data.h"
+#include "ammx.h"
+#ifdef BENCH
+void stamp(void);
+#endif
 
 /* ------------------------------------------------------------------------- tools */
 static float cv(const Curve *c, float t)
@@ -99,6 +103,7 @@ static void shape(const View *v, const s16 *q, float s, int col)
    the same span of time, each with a part of the light: moment k has colour WHITE + k */
 enum { MOMENTS = 9, WHITE = 1, BLACK = WHITE + NEG, FREE = WHITE + MOMENTS, FIELD, HIDE, OVER, ALPHA, DIM, RAY, RGB };
 static float when[MOMENTS];
+static s16 part[64];                            /* the light of a colour, of 256 */
 static void copies(float *at_, int slot, int n, float t, float half)    /* n moments, and their colours: they add up to one */
 {
 	int i, was = 0;
@@ -110,7 +115,7 @@ static void copies(float *at_, int slot, int n, float t, float half)    /* n mom
 		v = 4 * round_(64 * a / sum);           /* a multiple of 4: for the small discs, see draw.c */
 		at_[i] = t + half * ((2 * i + 1 - n) / (float)n);
 		colour(slot + i, v - was, v - was, v - was, v - was);   /* GREY and XOR look at r, but the AMMX loops do all four alike */
-		was = v;
+		part[slot + i] = v - was; was = v;
 	}
 }
 INLINE int enough(float pixels) { return pixels < 1.5f ? 1 : pixels >= 2 * MOMENTS ? MOMENTS : 1 + (int)(pixels / 2) | 1; }     /* 1, 3 .. 9 */
@@ -741,12 +746,117 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 	}
 }
 
-/* 10000 triangles: whole numbers only, floats are slow in a row. A place is X, Y: 51200 = 147.7 of the original's units, 100 square
-   roots; an angle is a u32, 2^32 a turn; a size counts 1 << fine a pixel */
-enum { ROOT = 512, SPAN = 100 * ROOT, TURNS = 1216, ALL = 10003 };
-static u16 root[ALL];
 static int wave_[1025];                                         /* sines, 32768 = 1 */
 INLINE int turned(u32 a) { const int *w = wave_ + (a >> 22); return w[0] + ((w[1] - w[0]) * (int)(a >> 14 & 255) >> 8); }
+/* The sunflower's triangles: small, black, and as black where they overlap. So no edges and no sums over a line: from the distances
+   to its three sides (8.8 fixed point) comes how much of a pixel a triangle covers, 8 pixels at a time, and that goes off a band of
+   brightness, a byte a pixel. It is an edge's width off at the corners only */
+enum { BAND_H = 16, MARGIN = 8, SHIFT = 128, FINE_XY = 5, MAXTRI = 36000 };        /* MARGIN: pixels left and right of the screen; x, y are kept as 1/32, plus SHIFT */
+typedef struct { u16 x, y, r, turn, next, light; } Tri;
+static Tri *tris;
+static int ntri;
+static u16 tri_head[MAXH / BAND_H + 1];
+static u8 *lit;                                                 /* the band */
+static u8 lit_marks[MAXW / 8 + 4] __attribute__((aligned(4)));
+INLINE void tri_put(int x, int y, int r, u32 turn_, int light)  /* the middle, 1 << FX a pixel; r: 256 a pixel */
+{
+	const int top = (y >> 4) - r;
+	Tri *const p = tris + ntri + 1;
+	if (x + (r << 4) < 0 || x - (r << 4) >= W << FX || top >= H << 8 || (y >> 4) + r < 0) return;
+	if (ntri == MAXTRI) { draw_lost++; return; }
+	p->x = (x >> FX - FINE_XY) + (SHIFT << FINE_XY); p->y = (y >> FX - FINE_XY) + (SHIFT << FINE_XY); p->r = r; p->turn = turn_ >> 16; p->light = light;
+	{ u16 *const h = tri_head + (top < 0 ? 0 : top / (256 * BAND_H)); p->next = *h; *h = ++ntri; }
+}
+static void tri_rows(const struct am_tri *t, u8 *p, int rows, int cells, int stride)
+{
+	int x, y, i;
+	for (y = 0; y < rows; y++, p += stride) for (x = 0; x < 8 * cells; x++) {
+		int v = 0;
+		for (i = 0; i < 3; i++) { const s16 d = t->v[i] + x * t->dx[i] + y * t->dy[i], most = i ? t->one : -t->one; v += d < most ? d : most; }
+		v = (s16)v * t->light >> 8; v = p[x] - (v < 0 ? 0 : v > 255 ? 255 : v); p[x] = v < 0 ? 0 : v;
+	}
+}
+#ifdef __mc68000__
+#define TRI_ROWS (ammx ? am_tri : tri_rows)
+#else
+#define TRI_ROWS tri_rows
+#endif
+#define LEAST(a, b, c) ({ const int a_ = a, b_ = b, c_ = c, d_ = a_ < b_ ? a_ : b_; d_ < c_ ? d_ : c_; })
+#define MOST(a, b, c) (-LEAST(-(a), -(b), -(c)))
+static void tri_band(int b)
+{
+	const int stride = W + 2 * MARGIN;
+	/* of the last triangle; the copies of one follow each other. To the corners, 32768 = 1: each looks away from a side; and the box */
+	int ux[3], uy[3], left_ = 0, right_ = 0, top = 0, bottom = 0, half = 0, few = 0;
+	u32 was = 0;
+	int n = tri_head[b], i;
+	struct am_tri t = { 0 };
+	tri_head[b] = 0;
+	while (n) {
+		Tri *const p = tris + n;
+		const int r = p->r, cx = (p->x << 8 - FINE_XY) - (SHIFT << 8), cy = (p->y << 8 - FINE_XY) - (SHIFT << 8), next = p->next;
+		int y0, y1, x0, x1, px, py, cells;
+		if (((u32)p->turn << 16 | r) != was) {
+			const u32 a = (u32)p->turn << 16;
+			was = a | r;
+			ux[0] = -turned(a); uy[0] = -turned(a + (1u << 30));
+			ux[1] = -(ux[0] >> 1) - (28378 * uy[0] >> 15); uy[1] = -(uy[0] >> 1) + (28378 * ux[0] >> 15);
+			ux[2] = -ux[0] - ux[1]; uy[2] = -uy[0] - uy[1];
+			left_ = LEAST(ux[0], ux[1], ux[2]) * r >> 15; right_ = MOST(ux[0], ux[1], ux[2]) * r >> 15;
+			top = LEAST(uy[0], uy[1], uy[2]) * r >> 15; bottom = MOST(uy[0], uy[1], uy[2]) * r >> 15;
+			half = (r >> 1) + 2048 / (r + 64) + 128;        /* small ones a little larger: their corners are cut */
+			few = r < 28 << 8 ? 0 : r < 56 << 8 ? 1 : 2;    /* large ones in halves and quarters, to stay within 16 bits */
+			for (i = 0; i < 3; i++) { t.dx[i] = ux[i] + (64 << few) >> 7 + few; t.dy[i] = uy[i] + (64 << few) >> 7 + few; }
+			t.one = 256 >> few;
+		}
+		y0 = cy + top >> 8; y1 = (cy + bottom >> 8) + 1;
+		if (y1 > (b + 1) * BAND_H) {
+			if ((b + 1) * BAND_H < H) { p->next = tri_head[b + 1]; tri_head[b + 1] = n; }
+			y1 = (b + 1) * BAND_H;
+		}
+		n = next;
+		if (y0 < b * BAND_H) y0 = b * BAND_H;
+		x0 = cx + left_ >> 8; x1 = cx + right_ >> 8;
+		if (x0 < -MARGIN) x0 = -MARGIN;
+		if (x1 >= W) x1 = W - 1;
+		if (y0 >= y1 || x0 > x1) continue;
+		px = x0 * 256 + 128 - cx; py = y0 * 256 + 128 - cy;
+		t.v[0] = (px * ux[0] + py * uy[0] >> 15) + half - 512 >> few;
+		t.v[1] = (px * ux[1] + py * uy[1] >> 15) + half >> few;
+		t.v[2] = (px * ux[2] + py * uy[2] >> 15) + half >> few;
+		t.light = p->light << few;
+		cells = (x1 - x0 >> 3) + 1;
+		for (i = x0 + MARGIN >> 3; i <= x0 + MARGIN + 8 * cells - 1 >> 3; i++) lit_marks[i] = 1;
+		TRI_ROWS(&t, lit + MARGIN + (y0 & BAND_H - 1) * stride + x0, y1 - y0, cells, stride);
+	}
+}
+static Row *lit_row;
+static void light_band(int b)                                   /* the triangles of a band, and out with it */
+{
+	int x, y;
+	tri_band(b);
+	for (y = 0; y < BAND_H && b * BAND_H + y < H; y++) {
+		u8 *const p = lit + MARGIN + y * (W + 2 * MARGIN);
+#ifdef __mc68000__
+		if (ammx) am_light(p, lit_marks + MARGIN / 8, draw_line, W / 8); else
+#endif
+		for (x = 0; x < W; x += 2) { draw_line[x >> 1] = grey565(p[x]) << 16 | grey565(p[x + 1]); p[x] = p[x + 1] = 255; }
+		lit_row(b * BAND_H + y, draw_line);
+	}
+	for (x = 0; x < W / 8 + 2; x++) lit_marks[x] = 0;
+}
+/* behind the triangles a picture of the usual kind, not only white */
+static void behind_row(int y, const u32 *l)
+{
+	u8 *p = lit + MARGIN + (y & BAND_H - 1) * (W + 2 * MARGIN);
+	int x;
+	for (x = W / 2; x; x--, l++) { *p++ = (*l >> 21 & 63) * 255 / 63; *p++ = (*l >> 5 & 63) * 255 / 63; }
+	if ((y & BAND_H - 1) == BAND_H - 1 || y == H - 1) { for (x = 0; x < W / 8 + 2; x++) lit_marks[x] = 1; light_band(y / BAND_H); }
+}
+/* 10000 triangles: whole numbers only, floats are slow in a row. A place is X, Y: 51200 = 147.7 of the original's units, 100 square
+   roots; an angle is a u32, 2^32 a turn; a size is 256 a pixel */
+enum { ROOT = 512, SPAN = 100 * ROOT, TURNS = 1216, ALL = 10003 };
+static u16 root[ALL];
 #define TURN32(rad) ((u32)(int)((rad) * (float)(65536 / (2 * PI)) * 16.f) << 12)        /* small angles, to 2^-20 */
 static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.2 */
 {
@@ -754,20 +864,19 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 	const int n = moments(t, half, 367 * zoom);
 	const float s0 = C(sf_s) * .962f, rot = C(sf_rot), off = C(sf_off), spin = C(sf_spin), tri = C(sf_tri);
 	const u32 step = 3802467328u + (int)(off * (float)(42949672.96f / (2 * PI)));    /* 137.5096 radians, and off / 100 */
-	static int turn_c[TURNS], turn_d[TURNS];                /* an element's size and turn: the map is a blob, here by the square of the distance to it */
+	static u32 turn_a[TURNS]; static int turn_r[TURNS];    /* an element's turn and size, 256 a pixel: the map is a blob, here by the square of the distance to it */
 	static u16 map[TURNS];                                  /* the blob itself, 32768 = 1 */
 	struct { int x, y, dx, dy; } set[SETS];                 /* for 1, 3 .. 9 moments: the scale of the first, and from one to the next; y: where the middle is */
 	const float big = H / 2 * COT / -C(sf_z), scale = big * (147.7f / SPAN) * (1 << FX) * 256, wide = W / 2 + 30, high = H / 2 + 60;
 	const float last = (wide * wide + high * high) / (big * big * 1.477f * 1.477f);
 	const int end = last < ALL - 3 ? 3 + (int)last : ALL, move = zoom * big * (147.7f / SPAN) * 2 * 65536;
 	const int px_mid = scale, right = (int)wide << FX, low_ = (int)high << FX;
-	int i, k, fine = 0;
+	int i, k;
 	u32 a = step * 3 + TURN32(spin * RAD);
 	int x, y;
 	if (!root[3]) { for (k = 0; k < ALL; k++) root[k] = minf(65535, ROOT * sqrt_((float)k) + .5f); for (i = 0; i <= 1024; i++) wave_[i] = round_(32768 * sin_fine(i * (PI / 512)));
 		for (i = 0; i < TURNS; i++) map[i] = 32768 * (1 - blob(sqrt_((i + .5f) * (1 / 32.f)), 0, 2.75f, 12.94f)) + .5f; }
 	x = turned(a); y = turned(a + (1u << 30));
-	while (fine < 9 && s0 * big * (2 << fine) < 16384) fine++;
 	for (i = 0; i < SETS; i++) {
 		const int m = 2 * i + 1;
 		const float a_ = H / 2 * COT / -cv(&sf_z, t + half * (1 - m) / m), b_ = H / 2 * COT / -cv(&sf_z, t + half * (m - 1) / m), g = i ? 1.f / (m - 1) : 0;
@@ -775,40 +884,45 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 		set[i].y = (.32f * a_ + H / 2) * (1 << FX); set[i].dy = .32f * (b_ - a_) * g * (1 << FX);
 	}
 	sets(t, half);
-	#define ELEMENT(m, c, d) { const float m_ = m, s_ = s0 * maxf(0, 1 - 1.261f * m_), a_ = (rot - 249.7f * m_) * RAD; c = d = 0; \
-		if (s_ >= .01f) { c = cos_(a_) * s_ * big * (1 << fine); d = sin_(a_) * s_ * big * (1 << fine); } }
-	{       const int full = s0 * big * (1 << fine), less = full * 1.261f + .5f;
+	{       const int full = s0 * big * 256, less = full * 1.261f + .5f;
 		const u32 from = TURN32(rot * RAD), by = (u32)(249.7f / 360 * 131072);  /* a turn is 2^32, map[] 2^15 */
 		for (i = 0; i < TURNS; i++) {
 			const int size = full - (int)((u32)less * map[i] >> 15);
-			const u32 a_ = from - map[i] * by;
-			turn_c[i] = turn_d[i] = 0;
-			if (size > 0) { turn_c[i] = turned(a_ + (1u << 30)) * size >> 15; turn_d[i] = turned(a_) * size >> 15; }
+			turn_a[i] = from - map[i] * by; turn_r[i] = size;
 		}
 	}
+	lit = (u8 *)val; tris = (Tri *)(lit + 24576); ntri = 0; all_used(); lit_row = row;
+	for (i = 0; i < BAND_H * (W + 2 * MARGIN); i++) lit[i] = 255;
 	for (k = 3; k < end; k++) {
 		const int r = root[k], X = x * r >> 15, Y = y * r >> 15, sx = X * px_mid >> 8, sy = Y * px_mid >> 8;
-		int mu, mw, c, d, ux, uy, vx, vy, e;
-		Pi q[3];
+		int mu, mw, size_, e, n_, px, py;
+		u32 a_;
 		a += step; x = turned(a); y = turned(a + (1u << 30));
 		if (sx > right || sx < -right || sy > low_ || sy < -low_) continue;
 		mu = (X * 1635 >> 16) - 115; mw = (Y * 18490 >> 16) - 10650;    /* from the blob's middle, 4096 = 1 */
 		i = mu * mu + mw * mw >> 19;
 		if (X < 2656 && X > -2656 && Y < 6693 && Y > -6693) {           /* a small blob in the middle, too */
 			const float near_ = sqrt_(X * (float)X * (1.7778f * 1.7778f / SPAN / SPAN) + Y * (float)Y * (.70535f * .70535f / SPAN / SPAN));
-			ELEMENT(1 - blob(sqrt_((mu * mu + mw * mw) * (1.f / (1 << 24))), 0, 2.75f, 12.94f) + 1 - blob(near_, 0, .002f, .18f), c, d)
-		} else { c = turn_c[i]; d = turn_d[i]; }
-		if (!(c | d)) continue;
-		/* turned, then by where it stands: x, y are its sine and cosine; its first corner, the others a third of a turn on */
-		ux = -(d * y + c * x >> 15); uy = c * y - d * x >> 15; vx = 28378 * ux >> 15; vy = 28378 * uy >> 15;
-		i = 1 << FX - fine - 1;
-		q[0].x = 2 * ux * i; q[0].y = -2 * uy * i; q[1].x = (2 * vy - ux) * i; q[1].y = (2 * vx + uy) * i; q[2].x = (-2 * vy - ux) * i; q[2].y = (uy - 2 * vx) * i;
+			const float m_ = 1 - blob(sqrt_((mu * mu + mw * mw) * (1.f / (1 << 24))), 0, 2.75f, 12.94f) + 1 - blob(near_, 0, .002f, .18f);
+			size_ = s0 * maxf(0, 1 - 1.261f * m_) * big * 256; a_ = TURN32((rot - 249.7f * m_) * RAD);
+		} else { size_ = turn_r[i]; a_ = turn_a[i]; }
+		if (size_ < 6) continue;
 		e = (X < 0 ? -X : X) + (Y < 0 ? -Y : Y); e = e * move >> 16;    /* half pixels */
 		e = e < 3 ? 0 : e >= 4 * MOMENTS ? SETS - 1 : (1 + (e >> 2) | 1) >> 1;
-		poly_fixed(q, 3, (W / 2 << FX) + (X * set[e].x >> 8), set[e].y + (-Y * set[e].x >> 8), X * set[e].dx >> 8, set[e].dy + (-Y * set[e].dx >> 8), 2 * e + 1, NEG + FINE + e * e);
+		px = (W / 2 << FX) + (X * set[e].x >> 8); py = set[e].y + (-Y * set[e].x >> 8);
+		{ const int dx = X * set[e].dx >> 8, dy = set[e].dy + (-Y * set[e].dx >> 8); const s16 *l = part + FINE + e * e;
+		for (n_ = 2 * e + 1; n_; n_--, px += dx, py += dy) tri_put(px, py, size_, a_ + a, *l++); }
 	}
-	if (tri > 0) for (i = 0; i < n; i++) { const View o = view(-cv(&sf_z, when[i]), 0, 0, 0); ngon(&o, 3, 2 * tri, BLACK + i); }
-	show(GREY, 1, 1, 1, row);
+	if (2 * tri * big < 100 && zoom < .5f) {        /* the one in the middle, among the others while it is small */
+		if (tri > 0) for (i = 0; i < n; i++) tri_put(W / 2 << FX, H / 2 << FX, 2 * tri * 256 * H / 2 * COT / -cv(&sf_z, when[i]), 0, part[WHITE + i]);
+#ifdef BENCH
+		stamp();
+#endif
+		for (i = 0; i * BAND_H < H; i++) light_band(i);
+	} else {
+		for (i = 0; i < n; i++) { const View o = view(-cv(&sf_z, when[i]), 0, 0, 0); ngon(&o, 3, 2 * tri, BLACK + i); }
+		show(GREY, 1, 1, 1, behind_row);
+	}
 }
 #include "colours.h"
 

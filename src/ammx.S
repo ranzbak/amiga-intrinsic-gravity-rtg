@@ -12,6 +12,8 @@
 #define POR    0x09
 #define PADDW  0x11
 #define PSUBW  0x13                             /* d = b - a */
+#define PSUBUSB 0x16                            /* d = b - a, 0 at least */
+#define PMULL  0x1b                             /* a b, the low word */
 #define PMUL88 0x18                             /* a b >> 8 */
 #define PMINSW 0x31
 #define PMAXSW 0x35
@@ -51,7 +53,7 @@
 	.endm
 
 	.text
-	.globl	am_stamp, am_edge, am_sides, am_grey, am_xor, am_masked, am_layers, am_curves, am_poster
+	.globl	am_stamp, am_edge, am_sides, am_tri, am_light, am_grey, am_xor, am_masked, am_layers, am_curves, am_poster
 
 /* one row of an edge: from d3 (left) to d4, 1/4096 pixel, both on the screen; E0 the colour, E1 the colour times the row's
    height, E5 the height times 256; d7 = 12; the line's sums at (a0), its dirty bytes at (a1).
@@ -292,6 +294,71 @@ am_sides:
 	subq.l	#1,52(%sp)
 	bne	1b
 	movem.l	(%sp)+,%d2-%d7/%a2-%a6
+	rts
+
+	/* (const struct am_tri *t, u8 *p, int rows, int cells, int stride)
+	   E0-E2: how far inside, for the row's first four pixels; E3-E5: for four pixels more; E6-E8: for a row more */
+	.macro	four d                          /* the darkness of four pixels, and on to the next four */
+	am	PMINSW,E(9),E(12),E(15)
+	am	PMINSW,E(10),E(13),E(16)
+	am	PADDW,E(3),E(12),E(12)
+	am	PMINSW,E(10),E(14),E(17)
+	am	PADDW,E(15),E(16),E(15)
+	am	PADDW,E(4),E(13),E(13)
+	am	PADDW,E(15),E(17),E(15)
+	am	PADDW,E(5),E(14),E(14)
+	am	PMUL88,E(11),E(15),\d
+	.endm
+	.balignw 16,0x4e71
+am_tri:
+	movem.l	%d2-%d5,-(%sp)
+	movem.l	20(%sp),%a0-%a1
+	movem.l	28(%sp),%d2-%d4
+	amq	0,1,2,3,E(18)
+	.irp	i,0,1,2
+	move.w	(%a0)+,%d0
+	splat	0,E(\i)
+	.endr
+	.irp	i,0,1,2
+	move.w	(%a0)+,%d0
+	splat	0,E(3+\i)
+	am	PMULL,E(18),E(3+\i),E(19)
+	am	PADDW,E(3+\i),E(3+\i),E(3+\i)
+	am	PADDW,E(19),E(\i),E(\i)
+	am	PADDW,E(3+\i),E(3+\i),E(3+\i)
+	.endr
+	.irp	i,0,1,2
+	move.w	(%a0)+,%d0
+	splat	0,E(6+\i)
+	.endr
+	move.w	(%a0)+,%d0
+	splat	0,E(10)
+	neg.w	%d0
+	splat	0,E(9)
+	move.w	(%a0)+,%d0
+	splat	0,E(11)
+	move.l	%d3,%d5
+	lsl.l	#3,%d5
+	sub.l	%d5,%d4                 /* from a row's end to the next */
+	subq.l	#1,%d3
+1:	am	POR,E(0),E(0),E(12)
+	move.l	%d3,%d1
+	am	POR,E(1),E(1),E(13)
+	am	POR,E(2),E(2),E(14)
+2:	four	E(18)
+	amm	LOAD,AI(1),0,E(20)
+	four	E(19)
+	am	PACKUSWB,E(18),E(18),E(19)
+	am	PSUBUSB,E(18),E(20),E(20)
+	amm	STORE,AP(1),E(20),0
+	dbra	%d1,2b
+	am	PADDW,E(6),E(0),E(0)
+	am	PADDW,E(7),E(1),E(1)
+	am	PADDW,E(8),E(2),E(2)
+	add.l	%d4,%a1
+	subq.l	#1,%d2
+	bne.s	1b
+	movem.l	(%sp)+,%d2-%d5
 	rts
 
 /* a finished line: struct { Px *p; u8 *m; u32 *out; const Px *bg; int cells; const u16 *even, *odd; }. The sums from left to right,
@@ -547,3 +614,36 @@ am_curves:
 	.balignw 16,0x4e71
 am_poster:
 	colours	p,all_hidden
+
+	/* (u8 *p, const u8 *m, u32 *out, int cells) */
+	.balignw 16,0x4e71
+am_light:
+	move.l	%a2,-(%sp)
+	movem.l	8(%sp),%a0-%a2
+	move.l	20(%sp),%d0
+	moveq	#-1,%d1
+	amw	-1,E(0)
+	subq.l	#1,%d0
+1:	tst.b	(%a1)+
+	beq.s	2f
+	amm	LOAD,AI(0),0,E(17)
+	spread	0,1,E(8)
+	spread	2,3,E(9)
+	spread	4,5,E(10)
+	am	PACK3216,E(8),E(8),E(9)
+	spread	6,7,E(11)
+	am	PACK3216,E(9),E(10),E(11)
+	amm	STORE,AP(0),E(0),0
+	amm	STORE,AP(2),E(8),0
+	amm	STORE,AP(2),E(9),0
+	dbra	%d0,1b
+	move.l	(%sp)+,%a2
+	rts
+2:	addq.l	#8,%a0
+	move.l	%d1,(%a2)+
+	move.l	%d1,(%a2)+
+	move.l	%d1,(%a2)+
+	move.l	%d1,(%a2)+
+	dbra	%d0,1b
+	move.l	(%sp)+,%a2
+	rts

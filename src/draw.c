@@ -122,41 +122,6 @@ void poly(const V2 *p, int n, int col)
 	for (; n; n--, q = p++) edge(q->x, q->y, p->x, p->y, col);
 }
 void poly_edge(V2 a, V2 b, int col) { edge(a.x, a.y, b.x, b.y, 2 * (col & 63) + 1 - (col >> 6)); }
-/* a small shape at n places, in 1 << FX: at x, y, then dx, dy on, each its own colour from col on. The slopes are worked out once */
-void poly_fixed(const Pi *p, int np, int x, int y, int dx, int dy, int n, int col)
-{
-	struct { int x, y, end, s, back; } e[4];
-	int l = 0, r = 0, t = 0, b = 0, i;
-	for (i = 0; i < np; i++) {
-		const Pi *a = p + i, *c = p + (i + 1 < np ? i + 1 : 0);
-		int w, h;
-		if (a->x < l) l = a->x; if (a->x > r) r = a->x;
-		if (a->y < t) t = a->y; if (a->y > b) b = a->y;
-		e[i].back = a->y > c->y;
-		if (e[i].back) { const Pi *q = a; a = c; c = q; }
-		e[i].x = a->x; e[i].y = a->y + 128; e[i].end = c->y + 128;
-		w = c->x - a->x; h = c->y - a->y;
-		if (w >= 1 << 19 || w <= -(1 << 19)) { w >>= 6; h >>= 6; }
-		w = h ? w * (1 << FX) / h : 0;
-		e[i].s = w > 2000 << FX ? 2000 << FX : w < -(2000 << FX) ? -(2000 << FX) : w;
-	}
-	for (; n; n--, x += dx, y += dy, col++) {
-		const int c = 2 * (col & 63) + 1 - (col >> 6);
-		if (x + l < 0 || x + r > W << FX || y + t < 0 || y + b > low << FX) {   /* over the screen's side */
-			V2 q[4];
-			for (i = 0; i < np; i++) { q[i].x = (p[i].x + x) * (1.f / (1 << FX)); q[i].y = (p[i].y + y) * (1.f / (1 << FX)); }
-			poly(q, np, col);
-			continue;
-		}
-		for (i = 0; i < np; i++) {
-			const int from = y + e[i].y, y0 = from >> FX - 4, y1 = y + e[i].end >> FX - 4;
-			Rec *d;
-			if (y0 >= y1 || !(d = new_rec(y0))) continue;
-			d->x = x + e[i].x + (e[i].s * (128 - (from & 255)) >> FX);
-			d->dx = e[i].s; d->y0 = y0; d->y1 = y1; d->col = c ^ e[i].back;
-		}
-	}
-}
 void disc(float x, float y, float r, int col)
 {
 	if (r < .05f || x - r >= W || x + r <= 0 || y - r >= low || y + r <= 0) return;

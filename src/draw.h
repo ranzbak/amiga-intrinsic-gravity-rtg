@@ -37,8 +37,6 @@ void colour(int n, int a, int r, int g, int b);         /* colour n < 64; 256 = 
 #define NEG 64                  /* col + NEG: takes the colour away */
 void poly(const V2 *p, int n, int col);                 /* clockwise on the screen adds, the other way round subtracts */
 void poly_edge(V2 a, V2 b, int col);                    /* one side of a poly() */
-typedef struct { int x, y; } Pi;
-void poly_fixed(const Pi *p, int np, int x, int y, int dx, int dy, int n, int col);     /* p: 4 corners at most, round 0, 0 */
 void disc(float x, float y, float r, int col);
 void disc_fixed(int x, int y, int r, int col);  /* in 1 << FX; the caller adds to r what disc() adds */
 void draw_half(void);           /* before the shapes: this picture is the same turned half round, so only its upper half counts */
