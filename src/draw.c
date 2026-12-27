@@ -10,8 +10,9 @@ typedef struct { int x, dx; s16 y0, y1; u16 next, col; } Rec;   /* x: 1/4096 pix
 enum { DISC = 0x8000, NCOL = 64 };
 
 int W, H;
+static int low;                         /* the lines to draw: H, or half of them */
 static int bs;                          /* a band is 1 << bs lines: 21 KB, to fit the data cache beside the rest */
-void draw_size(int w, int h) { W = w; H = h; bs = w > MAXW / 2 ? 1 : 2; }
+void draw_size(int w, int h) { W = w; H = low = h; bs = w > MAXW / 2 ? 1 : 2; }
 u16 curve[1024][2][4] __attribute__((aligned(16)));
 int ammx;                               /* 1: the loops in AMMX */
 int draw_lost;
@@ -29,8 +30,10 @@ static u16 head[MAXH / 2 + 1];
 static int nrec;
 static Px pal[NCOL * 2];                /* a colour, and the same negative */
 
+static void waves(void);
 void draw_init(void *mem, int big)
 {
+	waves();
 	draw_size(big ? MAXW : MAXW / 2, big ? MAXH : MAXH / 2);
 	rec = mem;
 	draw_line = (u32 *)(rec + MAXREC);
@@ -72,9 +75,9 @@ INLINE void edge(float ax, float ay, float bx, float by, int col)
 	int y0, y1, cut;
 	Rec *r;
 	if (ay > by) { float t = ax; ax = bx; bx = t; t = ay; ay = by; by = t; col ^= 1; }
-	if (by <= 0 || ay >= H) return;
+	if (by <= 0 || ay >= low) return;
 	y0 = ay <= 0 ? 0 : (int)(ay * 16 + .5f);
-	y1 = by >= H ? H * 16 : (int)(by * 16 + .5f);
+	y1 = by >= low ? low * 16 : (int)(by * 16 + .5f);
 	if (y0 >= y1) return;
 	s = (bx - ax) / (by - ay);
 	x = ax + s * (y0 * (1 / 16.f) - ay);
@@ -108,9 +111,41 @@ void poly(const V2 *p, int n, int col)
 	col = 2 * (col & 63) + 1 - (col >> 6);
 	for (; n; n--, q = p++) edge(q->x, q->y, p->x, p->y, col);
 }
+void poly_edge(V2 a, V2 b, int col) { edge(a.x, a.y, b.x, b.y, 2 * (col & 63) + 1 - (col >> 6)); }
+/* a small shape at n places, each its own colour from col on: the slopes are worked out once */
+void poly_at(const V2 *p, int np, const V2 *o, int n, int col)
+{
+	struct { int x, y, end, s, back; } e[8];
+	float l = 0, r = 0, t = 0, b = 0;
+	int i;
+	for (i = 0; i < np; i++) {
+		const V2 *a = p + i, *c = p + (i + 1 < np ? i + 1 : 0);
+		l = minf(l, a->x); r = maxf(r, a->x); t = minf(t, a->y); b = maxf(b, a->y);
+		e[i].back = a->y > c->y;
+		if (e[i].back) { const V2 *q = a; a = c; c = q; }
+		e[i].x = (int)(a->x * (1 << FX)); e[i].y = (int)(a->y * (1 << FX)) + 128; e[i].end = (int)(c->y * (1 << FX)) + 128;
+		e[i].s = e[i].end > e[i].y ? (int)(clampf((c->x - a->x) / (c->y - a->y), -2000, 2000) * (1 << FX)) : 0;
+	}
+	for (; n; n--, o++, col++) {
+		const int x = (int)(o->x * (1 << FX)), y = (int)(o->y * (1 << FX)), c = 2 * (col & 63) + 1 - (col >> 6);
+		if (o->x + l < 0 || o->x + r > W || o->y + t < 0 || o->y + b > low) {     /* over the screen's side */
+			V2 q[8];
+			for (i = 0; i < np; i++) { q[i].x = p[i].x + o->x; q[i].y = p[i].y + o->y; }
+			poly(q, np, col);
+			continue;
+		}
+		for (i = 0; i < np; i++) {
+			const int from = y + e[i].y, y0 = from >> FX - 4, y1 = y + e[i].end >> FX - 4;
+			Rec *d;
+			if (y0 >= y1 || !(d = new_rec(y0))) continue;
+			d->x = x + e[i].x + (e[i].s * (128 - (from & 255)) >> FX);
+			d->dx = e[i].s; d->y0 = y0; d->y1 = y1; d->col = c ^ e[i].back;
+		}
+	}
+}
 void disc(float x, float y, float r, int col)
 {
-	if (r < .05f || x - r >= W || x + r <= 0 || y - r >= H || y + r <= 0) return;
+	if (r < .05f || x - r >= W || x + r <= 0 || y - r >= low || y + r <= 0) return;
 	r += .09f / (r + .2f);          /* a disc of few rows loses a little of its area at the chords */
 	disc_fixed((int)(x * (1 << FX)), (int)(y * (1 << FX)), (int)(r * (1 << FX)), col);
 }
@@ -118,7 +153,7 @@ void disc_fixed(int x, int y, int r, int col)
 {
 	int y0;
 	Rec *d;
-	if (x - r >= W << FX || x + r <= 0 || y - r >= H << FX || y + r <= 0) return;
+	if (x - r >= W << FX || x + r <= 0 || y - r >= low << FX || y + r <= 0) return;
 	if (r > 250 << FX) {            /* the records' numbers end somewhere: a polygon instead */
 		static V2 p[96];
 		const float k = r * (1.0004f / (1 << FX));
@@ -133,8 +168,11 @@ void disc_fixed(int x, int y, int r, int col)
 }
 
 /* ------------------------------------------------------------------ the loops, in C */
-/* part of an edge within one row: h sixteenths high, from x to nx */
-static void put(Px *p, u8 *m, int x, int nx, int h, const Px *c)
+/* what a mode looks at: the grey ones only r, the colours not a. The loops in C leave the other channels alone */
+INLINE int first_of(int mode) { return mode == LAYERS || mode == POSTER ? 0 : 1; }
+INLINE int last_of(int mode) { return mode == GREY || mode == XOR ? 1 : mode == MASKED ? 2 : 3; }
+/* part of an edge within one row: h sixteenths high, from x to nx; channels k0 to k1 */
+INLINE void put(Px *p, u8 *m, int x, int nx, int h, const Px *c, int k0, int k1)
 {
 	int xa = x < nx ? x : nx, xb = x < nx ? nx : x, ia, ib, i, k;
 	COUNT(2);
@@ -142,7 +180,7 @@ static void put(Px *p, u8 *m, int x, int nx, int h, const Px *c)
 #ifdef __mc68000__
 	if (ammx) {
 		if (xa >= 0 && xb < W << FX) { am_put(p, m, xa, xb, h, c); return; }
-		if (xb <= 0) { m[0] = 1; for (k = 0; k < 4; k++) p->c[k] += c->c[k] * h; return; }
+		if (xb <= 0) { m[0] = 1; for (k = k0; k <= k1; k++) p->c[k] += c->c[k] * h; return; }
 	}
 #endif
 	if (xa < 0) xa = 0;
@@ -153,7 +191,7 @@ static void put(Px *p, u8 *m, int x, int nx, int h, const Px *c)
 	m[ia >> 3] = 1; m[(ia + 1) >> 3] = 1;
 	if (ia == ib) {
 		const int f = h * (8192 - (xa & 4095) - (xb & 4095)) >> 5;
-		for (k = 0; k < 4; k++) { const int v = c->c[k] * f >> 8; p[0].c[k] += v; p[1].c[k] += c->c[k] * h - v; }
+		for (k = k0; k <= k1; k++) { const int v = c->c[k] * f >> 8; p[0].c[k] += v; p[1].c[k] += c->c[k] * h - v; }
 	} else {
 		const int step = (h << 20) / (xb - xa), a = 4096 - (xa & 4095), b = xb & 4095;
 		int cov, last[4] = { 0, 0, 0, 0 }, t = (int)((u32)step * a >> 12);
@@ -163,7 +201,7 @@ static void put(Px *p, u8 *m, int x, int nx, int h, const Px *c)
 		for (i = ia; ; i++, p++) {
 			COUNT(4);
 			m[i >> 3] = 1;
-			for (k = 0; k < 4; k++) { const int v = c->c[k] * cov >> 8; p->c[k] += v - last[k]; last[k] = v; }
+			for (k = k0; k <= k1; k++) { const int v = c->c[k] * cov >> 8; p->c[k] += v - last[k]; last[k] = v; }
 			if (i == ib + 1) break;
 			if (i + 1 < ib) { cov = t; t += step; }
 			else if (i + 1 == ib) cov = (h << 8) - ((int)((u32)step * b >> 12) * b >> 13);
@@ -173,7 +211,7 @@ static void put(Px *p, u8 *m, int x, int nx, int h, const Px *c)
 	}
 }
 static u16 circle[257];                 /* half a chord: by the square of the height over the radius */
-static void one_band(int b)
+INLINE void band_of(int b, int k0, int k1)
 {
 	const int end = b + 1 << bs + 4, bm = (1 << bs) - 1, stride = W + 8;
 	int n = head[b];
@@ -196,8 +234,8 @@ static void one_band(int b)
 				if (y < r->y1 && y + h > r->y1) h = r->y1 - y;
 				if (y + h > till) h = till - y;
 				nw = CHORD(y + h);
-				put(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], r->x - w, r->x - nw, h, c);
-				put(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], r->x + w, r->x + nw, h, (const Px *)((const char *)pal + (((const char *)c - (const char *)pal) ^ sizeof(Px))));
+				put(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], r->x - w, r->x - nw, h, c, k0, k1);
+				put(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], r->x + w, r->x + nw, h, (const Px *)((const char *)pal + (((const char *)c - (const char *)pal) ^ sizeof(Px))), k0, k1);
 				y += h; w = nw;
 			}
 		} else {
@@ -219,15 +257,20 @@ static void one_band(int b)
 #endif
 				if (y + h > till) h = till - y;
 				nx = x + (h == 16 ? r->dx : (r->dx >> 4) * h);
-				put(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], x, nx, h, c);
+				put(band + (y >> 4 & bm) * stride, dirty[y >> 4 & bm], x, nx, h, c, k0, k1);
 				y += h; x = nx;
 			}
 			r->x = x;
 		}
-		if (y < stop && b + 1 < H >> bs) { r->y0 = y; r->next = head[b + 1]; head[b + 1] = n; }
+		if (y < stop && b + 1 < low >> bs) { r->y0 = y; r->next = head[b + 1]; head[b + 1] = n; }
 		n = next;
 	}
 }
+
+static __attribute__((noinline)) void band_1(int b) { band_of(b, 1, 1); }
+static __attribute__((noinline)) void band_3(int b) { band_of(b, 1, 3); }
+static __attribute__((noinline)) void band_4(int b) { band_of(b, 0, 3); }
+static void one_band(int b, int mode) { if (first_of(mode) == 0) band_4(b); else if (last_of(mode) == 1) band_1(b); else band_3(b); }
 
 INLINE int unit(int v) { return v < 0 ? 0 : v > 4096 ? 4096 : v; }
 INLINE int fold(int v) { v &= 8191; return v > 4096 ? 8192 - v : v; }
@@ -246,15 +289,42 @@ INLINE u32 resolve(const Px *s, int mode, int odd)
 		return curve[r][odd][0] | curve[g][odd][1] | curve[b][odd][2]; }
 	}
 }
-static void one_line(int y, int mode, const Px *bg, u32 *out)
+INLINE void line_in(int y, int mode, const Px *bg, u32 *out)
 {
-	const int l = y & (1 << bs) - 1;
+	const int l = y & (1 << bs) - 1, wide = last_of(mode) > 1, dither = mode >= CURVES;     /* else a pixel's place makes no difference */
 	Px *p = band + l * (W + 8), s = *bg;
 	u8 *m = dirty[l];
-	u32 e = resolve(&s, mode, y & 1), o = resolve(&s, mode, ~y & 1), same = e << 16 | o;
+	u32 v[2], same, now;                         /* v: the colour at even and at odd places */
 	int b, i, k;
+	v[0] = resolve(&s, mode, y & 1); v[1] = resolve(&s, mode, ~y & 1); now = v[1]; same = v[0] << 16 | v[1];
+	for (b = 0; b < W / 8; b++, p += 8, out += 4) {
+		int old = 0;                    /* how many of v[] are from before the last change */
+		if (!m[b]) { out[0] = out[1] = out[2] = out[3] = same; continue; }
+		m[b] = 0;
+		COUNT(5);
+		for (i = 0; i < 8; i++) {
+			const int o = i & 1;
+			if (p[i].l[0] | (wide ? p[i].l[1] : 0)) {
+				for (k = first_of(mode); k <= last_of(mode); k++) s.c[k] += p[i].c[k];
+				p[i].l[0] = 0; if (wide) p[i].l[1] = 0;
+				if (dither) old = 2; else now = resolve(&s, mode, 0);
+			}
+			if (!dither) v[o] = now;
+			if (dither && old) { old--; v[o] = resolve(&s, mode, (o ^ y) & 1); }
+			if (o) out[i >> 1] = v[0] << 16 | v[1];
+		}
+		if (!dither) v[0] = now; else if (old) v[0] = resolve(&s, mode, y & 1);
+		same = v[0] << 16 | v[1];
+	}
+	m[b] = 0; p[0].l[0] = p[0].l[1] = p[1].l[0] = p[1].l[1] = 0;
+}
+static void one_line(int y, int mode, const Px *bg, u32 *out)
+{
 #ifdef __mc68000__
 	if (ammx) {
+		const int l = y & (1 << bs) - 1;
+		u8 *m = dirty[l];
+		Px *p = band + l * (W + 8);
 		static Line *const how[] = { am_grey, am_xor, am_masked, am_layers, am_curves, am_poster };
 		const struct am_line a = { p, m, out, bg, W / 8, curve[0][y & 1], curve[0][~y & 1] };
 		how[mode](&a);
@@ -262,22 +332,17 @@ static void one_line(int y, int mode, const Px *bg, u32 *out)
 		return;
 	}
 #endif
-	for (b = 0; b < W / 8; b++, p += 8, out += 4) {
-		if (!m[b]) { out[0] = out[1] = out[2] = out[3] = same; continue; }
-		m[b] = 0;
-		COUNT(5);
-		for (i = 0; i < 8; i++) {
-			u32 v;
-			for (k = 0; k < 4; k++) s.c[k] += p[i].c[k];
-			p[i].l[0] = p[i].l[1] = 0;
-			v = resolve(&s, mode, (i ^ y) & 1);
-			out[i >> 1] = i & 1 ? out[i >> 1] | v : v << 16;
-		}
-		e = resolve(&s, mode, y & 1); o = resolve(&s, mode, ~y & 1); same = e << 16 | o;
+	switch (mode) {                         /* a loop for each */
+	case GREY: line_in(y, GREY, bg, out); break;
+	case XOR: line_in(y, XOR, bg, out); break;
+	case MASKED: line_in(y, MASKED, bg, out); break;
+	case LAYERS: line_in(y, LAYERS, bg, out); break;
+	case CURVES: line_in(y, CURVES, bg, out); break;
+	default: line_in(y, POSTER, bg, out);
 	}
-	m[b] = 0; p[0].l[0] = p[0].l[1] = p[1].l[0] = p[1].l[1] = 0;
 }
 
+void draw_half(void) { low = H / 2; }
 void draw_all(int mode, const Px *bg, Row *row)
 {
 	u32 *const line = draw_line;
@@ -288,27 +353,42 @@ void draw_all(int mode, const Px *bg, Row *row)
 #endif
 	sum = *bg;
 	if (!circle[0]) for (b = 0; b < 257; b++) circle[b] = 32768 * sqrt_(1 - minf(b + .5f, 256) / 256.f) + .5f;
-	for (b = 0; b < H >> bs; b++) {
-		one_band(b);
+	for (b = 0; b < low >> bs; b++) {
+		one_band(b, mode);
 		head[b] = 0;
 		for (y = b << bs; y < b + 1 << bs; y++) {
 			for (i = 0; i < 4; i++) sum.c[i] += left[y].c[i];
 			left[y].l[0] = left[y].l[1] = 0;
 			one_line(y, mode, &sum, line); row(y, line);
+			if (low < H) {          /* and the same turned half round; even the dither fits */
+				u32 *p = line, *q = line + W / 2 - 1;
+				for (; p < q; p++, q--) { const u32 v = *p, w = *q; *p = w << 16 | w >> 16; *q = v << 16 | v >> 16; }
+				row(H - 1 - y, line);
+			}
 		}
 	}
-	left[H].l[0] = left[H].l[1] = 0; left[H + 1] = left[H];
-	nrec = 1;
+	left[low].l[0] = left[low].l[1] = 0; left[low + 1] = left[low];
+	nrec = 1; low = H;
 }
 
 /* -------------------------------------------------------------------------- numbers */
-float sin_(float x)
+float sin_fine(float x)
 {
 	float n = x * (1 / (2 * PI)), z;
 	n -= (int)n; if (n < 0) n += 1;         /* 0..1 of a turn */
 	if (n > .75f) n -= 1; else if (n > .25f) n = .5f - n;
 	x = n * (2 * PI); z = x * x;
 	return x * (1 + z * (-1 / 6.f + z * (1 / 120.f + z * (-1 / 5040.f + z * (1 / 362880.f)))));
+}
+static float wave[1025];                /* a turn; the straight lines between are off by 5 millionths at most */
+static void waves(void) { int i; for (i = 0; i < 1025; i++) wave[i] = sin_fine(i * (PI / 512)); }
+float sin_(float x)
+{
+	int i;
+	const float *w;
+	x *= 512 / PI;
+	i = (int)x - (x < 0); x -= i; w = wave + (i & 1023);
+	return w[0] + x * (w[1] - w[0]);
 }
 float exp_(float x)
 {

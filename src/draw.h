@@ -36,9 +36,12 @@ extern u32 *draw_line;
 void colour(int n, int a, int r, int g, int b);         /* colour n < 64; 256 = 1.0 */
 #define NEG 64                  /* col + NEG: takes the colour away */
 void poly(const V2 *p, int n, int col);                 /* clockwise on the screen adds, the other way round subtracts */
+void poly_edge(V2 a, V2 b, int col);                    /* one side of a poly() */
+void poly_at(const V2 *p, int np, const V2 *at, int n, int col);  /* p: 8 corners at most, round 0, 0; at at[i] in colour col + i */
 void disc(float x, float y, float r, int col);
 void disc_fixed(int x, int y, int r, int col);  /* in 1 << FX; the caller adds to r what disc() adds */
-typedef void Row(int y, const u32 *rgb565);             /* a finished line, W pixels */
+void draw_half(void);           /* before the shapes: this picture is the same turned half round, so only its upper half counts */
+typedef void Row(int y, const u32 *rgb565);             /* a finished line, W pixels; the lines come in any order */
 void draw_all(int mode, const Px *bg, Row *row);        /* bg: the sum at the left of each line, 4096 = 1.0 */
 extern int draw_lost;           /* shapes that did not fit in the list */
 
@@ -49,7 +52,8 @@ INLINE float minf(float a, float b) { return a < b ? a : b; }
 INLINE float maxf(float a, float b) { return a > b ? a : b; }
 INLINE float clampf(float x, float a, float b) { return x < a ? a : x > b ? b : x; }
 INLINE int round_(float x) { return (int)(x + (x < 0 ? -.5f : .5f)); }
-float sin_(float x);
+float sin_(float x);           /* from a table */
+float sin_fine(float x);
 float exp_(float x);
 float log_(float x);            /* x > 0 */
 float atan2_(float y, float x);

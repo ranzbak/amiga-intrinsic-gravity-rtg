@@ -182,17 +182,17 @@ static M34 look(V3 e, V3 a)                                     /* the camera at
 	return m;
 }
 typedef struct { float x, y, z, v; } Corner;
-/* a triangle into two maps of w x h: near (1/z, the nearest wins) and val */
+/* a triangle that faces us, into two maps of w x h: near (1/z, the nearest wins) and val */
 static void solid(s16 *near, s16 *val, int w, int h, const Corner *a, const Corner *b, const Corner *c)
 {
 	const Corner *t;
 	float d, zx, zy, vx, vy, dab, dac, dbc;
 	int y, y1;
-	if (a->y > b->y) { t = a; a = b; b = t; }
-	if (b->y > c->y) { t = b; b = c; c = t; }
-	if (a->y > b->y) { t = a; a = b; b = t; }
 	d = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
-	if (fabs_(d) < 1e-3f) return;
+	if (d > -1e-3f) return;
+	if (a->y > b->y) { t = a; a = b; b = t; d = -d; }
+	if (b->y > c->y) { t = b; b = c; c = t; d = -d; }
+	if (a->y > b->y) { t = a; a = b; b = t; d = -d; }
 	d = 1 / d;
 	zx = ((b->z - a->z) * (c->y - a->y) - (c->z - a->z) * (b->y - a->y)) * d; zy = ((c->z - a->z) * (b->x - a->x) - (b->z - a->z) * (c->x - a->x)) * d;
 	vx = ((b->v - a->v) * (c->y - a->y) - (c->v - a->v) * (b->y - a->y)) * d; vy = ((c->v - a->v) * (b->x - a->x) - (b->v - a->v) * (c->x - a->x)) * d;
@@ -215,7 +215,7 @@ static void clear(s16 *p, int n) { u32 *q = (u32 *)p; for (n /= 8; n; n--) { *q+
 
 /* the many dots of a grid: each gets the moments its own movement needs, small ones fewer: nobody sees the steps */
 typedef struct { u32 ox, oy, xx, xy, yx, yy, s; } Cells;                /* a view by columns and rows, 4096 a pixel; s: a column's width, 256 a pixel */
-typedef struct { View from, to; Cells g[SETS * SETS]; int col; } Blur;  /* col: of the first moment */
+typedef struct { View from, to; Cells g[SETS * SETS]; int col, still; } Blur;   /* col: of the first moment; still: there is only that one */
 static void blur_cells(Blur *b, const View *v, int step, float x, float y, float w, float h)    /* x, y: of dot 0, 0 */
 {
 	Cells *g = b->g;
@@ -237,21 +237,23 @@ static Range blur_range(const Blur *b, float cols, float rows, float w, float h,
 	if (o.c1 > g.c1) g.c1 = o.c1;
 	return g;
 }
-static void blur_dot(const Blur *b, int c, int r, float radius) /* radius: 1 = the width of a column, 8 at most */
+static void blur_dot(const Blur *b, int c, int r, u32 q)        /* q: the radius, 4096 = the width of a column; 8 of them at most */
 {
 	enum { LAST = SETS * SETS - 1, FIRST = LAST - 2 * (SETS - 1) };
 	const Cells *g = b->g;
-	const u32 q = radius * 1024 + .5f;
-	const int size_ = q * g->s >> 6, grow = 1509950 / (u32)(size_ + 819);   /* as in disc() */
-	const int dx = g[LAST].ox - g[FIRST].ox + c * (g[LAST].xx - g[FIRST].xx) + r * (g[LAST].yx - g[FIRST].yx);
-	const int dy = g[LAST].oy - g[FIRST].oy + c * (g[LAST].xy - g[FIRST].xy) + r * (g[LAST].yy - g[FIRST].yy);
-	int way = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy), e, i;
+	const int size_ = q * g->s >> 8, grow = 1509950 / (u32)(size_ + 819);   /* as in disc() */
+	int dx, dy, way, e, i;
+	if (size_ < 205) return;
+	if (b->still) { disc_fixed(g->ox + c * g->xx + r * g->yx, g->oy + c * g->xy + r * g->yy, size_ + grow, b->col); return; }
+	dx = g[LAST].ox - g[FIRST].ox + c * (g[LAST].xx - g[FIRST].xx) + r * (g[LAST].yx - g[FIRST].yx);
+	dy = g[LAST].oy - g[FIRST].oy + c * (g[LAST].xy - g[FIRST].xy) + r * (g[LAST].yy - g[FIRST].yy);
+	way = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
 	if (way > size_ + (size_ >> 1)) way = size_ + (size_ >> 1);
 	way >>= 11;                                     /* half pixels */
 	e = way < 3 ? 1 : way >= 4 * MOMENTS ? MOMENTS : 1 + (way >> 2) | 1;     /* as enough() */
 	i = (e >> 1) * (e >> 1);
-	if (size_ >= 205) for (g += i; e; e--, i++, g++)
-		disc_fixed(g->ox + c * g->xx + r * g->yx, g->oy + c * g->xy + r * g->yy, (q * g->s >> 6) + grow, b->col + i);
+	for (g += i; e; e--, i++, g++)
+		disc_fixed(g->ox + c * g->xx + r * g->yx, g->oy + c * g->xy + r * g->yy, (q * g->s >> 8) + grow, b->col + i);
 }
 /* the grey picture that the halftone shows: a lit torus, seen from its own camera */
 enum { MAP = 128 };
@@ -278,7 +280,7 @@ static void torus_map(float t)
 				l += maxf(0, (d.x * n.x + d.y * n.y + d.z * n.z) / sqrt_(d.x * d.x + d.y * d.y + d.z * d.z));
 			}
 			q[j].x = MAP / 2 + s.x * f; q[j].y = MAP / 2 - s.y * f; q[j].z = 1e5f / s.z; q[j].v = 1 + 4096 * minf(l, 1.f);
-			if (i && j) { solid(near, val, MAP, MAP, q + j, q + j - 1, o + j); solid(near, val, MAP, MAP, o + j - 1, q + j - 1, o + j); }
+			if (i && j) { solid(near, val, MAP, MAP, q + j, q + j - 1, o + j); solid(near, val, MAP, MAP, q + j - 1, o + j - 1, o + j); }
 		}
 	}
 }
@@ -290,20 +292,20 @@ static void torus_map(float t)
 static void big_cells(Blur *b, const View *v, int step) { blur_cells(b, v, step, (.5f - COLS / 2) * COL_W, (.5f - ROWS / 2) * ROW_H, COL_W, ROW_H); }
 static void halftone(const Blur *b, float sx)
 {
+	enum { ONE = 65536, PER_COL = (int)(MAP / COLS * ONE), PER_ROW = (int)(MAP / ROWS * ONE), LAST = (MAP - 1) * ONE,
+	       FIRST_COL = (int)((MAP / 2 - .5f - (COLS / 2 - .5f) * MAP / COLS) * ONE), FIRST_ROW = (int)((MAP / 2 - .5f + (ROWS / 2 - .5f) * MAP / ROWS) * ONE) };
 	const Range g = blur_range(b, COLS, ROWS, COL_W, ROW_H, 2 * sx + 1);
+	const int full = 2 * sx * (4096 / COL_W) + .5f;
 	int c, r;
 	for (r = g.r0; r <= g.r1; r++) for (c = g.c0 + ((g.c0 ^ r) & 1); c <= g.c1; c += 2) {
-		const float x = (c - COLS / 2 + .5f) * COL_W, y = (r - ROWS / 2 + .5f) * ROW_H;
-		const float mx = MAP / 2 - .5f + x * (MAP / (COLS * COL_W)), my = MAP / 2 - .5f - y * (MAP / (ROWS * ROW_H));
-		const int ix = mx, iy = my;
-		float s = 0;
-		if (mx > 0 && my > 0 && ix < MAP - 1 && iy < MAP - 1) {
-			const s16 *q = val + iy * MAP + ix;
-			const float fx = mx - ix, fy = my - iy;
-			s = ((q[0] * (1 - fx) + q[1] * fx) * (1 - fy) + (q[MAP] * (1 - fx) + q[MAP + 1] * fx) * fy) * (1 / 4096.f);
+		const int mx = FIRST_COL + c * PER_COL, my = FIRST_ROW - r * PER_ROW;   /* the dot's place on the map */
+		int s = 0;
+		if (mx > 0 && my > 0 && mx < LAST && my < LAST) {
+			const s16 *q = val + (my >> 16) * MAP + (mx >> 16);
+			const int fx = mx >> 8 & 255, fy = my >> 8 & 255, a = (q[0] << 8) + (q[1] - q[0]) * fx, d = (q[MAP] << 8) + (q[MAP + 1] - q[MAP]) * fx;
+			s = (a << 8) + (d - a) * fy >> 16;
 		}
-		s = 2 * sx * (1 - s);
-		if (s > 0) blur_dot(b, c, r, s * (1 / COL_W));
+		if (s < 4096) blur_dot(b, c, r, full * (4096 - s) + 2048 >> 12);
 	}
 }
 
@@ -380,23 +382,22 @@ static void scene_dots(float t, Row *row)                       /* 26.67 - 31.62
 	View v[SETS * SETS];
 	Blur b;
 	int i, c, r;
-	sets(t, half); b.col = NEG + FINE;
+	sets(t, half); b.col = NEG + FINE; b.still = half == 0;
 	b.from = first_cam(when[0]); b.to = first_cam(when[n - 1]);
 	for (i = 0; i < SETS * SETS; i++) v[i] = first_cam(when_of[i]);
 	if (s > 0) {
-		static float m[2 * 99 * 99 / 16 + 1];           /* a dot's size, by the square of its distance to the middle */
+		static u16 m[2 * 99 * 99 / 16 + 1];           /* a dot's size, by the square of its distance to the middle */
 		const Range g = blur_range(&b, 100, 100, 1, 1, 1);
 		for (i = 0; i < 2 * 99 * 99 / 16 + 1; i++) {
 			const float far_ = sqrt_(4 * i + 2) * .01f, q = 2 * far_;
 			float a = 0;
 			if (q < ga) a = q / ga; else if (q < ga + gb) a = 1 - (q - ga) / gb;
-			m[i] = s * (1 - d * .2941f * blob(far_, 0, radius, feather) * (1 - a));
+			m[i] = 4096 * maxf(0, s * (1 - d * .2941f * blob(far_, 0, radius, feather) * (1 - a))) + .5f;
 		}
 		blur_cells(&b, v, 1, -49.25f, -49.25f, 1, 1);
 		for (r = g.r0; r <= g.r1; r++) for (c = g.c0; c <= g.c1; c++) {
 			const int x = 2 * c - 99, y = 2 * r - 99;
-			const float size_ = m[x * x + y * y >> 4];
-			if (size_ > 0) blur_dot(&b, c, r, size_);
+			blur_dot(&b, c, r, m[x * x + y * y >> 4]);
 		}
 	}
 	if (big > 0) { torus_map(t); big_cells(&b, v, 1); halftone(&b, big); }
@@ -411,7 +412,7 @@ static void scene_lace(float t, Row *row)                       /* 31.62 - 39.26
 	Blur b;
 	torus_map(t);
 	colour(WHITE, 0, 256, 0, 0); colour(HIDE, 0, 0, 256, 0);
-	b.from = b.to = v; b.col = WHITE; big_cells(&b, &v, 0);
+	b.from = b.to = v; b.col = WHITE; b.still = 1; big_cells(&b, &v, 0);
 	halftone(&b, s);
 	if (wipe > 0) box(&v, 440.6f * 4.19f, 288.9f * wipe, HIDE);
 	show(MASKED, 1, 0, 0, row);
@@ -658,7 +659,7 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 			q[j].x = MW / 2 + p.x * f; q[j].y = MH / 2 - p.y * f; q[j].z = 4000 / z; q[j].v = 1 + scale * minf(p.z, 7.9f);
 			if (i && j) {
 				if (minf(minf(q[j].z, q[j - 1].z), minf(o[j].z, o[j - 1].z)) > 4000 / .16f) continue;
-				solid(near, val, MW, MH, q + j, q + j - 1, o + j); solid(near, val, MW, MH, o + j - 1, q + j - 1, o + j);
+				solid(near, val, MW, MH, q + j, q + j - 1, o + j); solid(near, val, MW, MH, q + j - 1, o + j - 1, o + j);
 			}
 		}
 	}
@@ -688,39 +689,41 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 	const float half = .0271f, za = -cv(&sf_z, t - half), zb = -cv(&sf_z, t + half);
 	const int n = moments(t, half, 367 * (maxf(za / zb, zb / za) - 1));
 	const float s0 = C(sf_s) * .962f, rot = C(sf_rot), off = C(sf_off), spin = C(sf_spin), tri = C(sf_tri);
-	const float step = 137.5096f - 21 * 2 * PI + off / 100, cs = cos_(step), sn = sin_(step);
+	const float step = 137.5096f - 21 * 2 * PI + off / 100, cs = sin_fine(step + PI / 2), sn = sin_fine(step);      /* ten thousand steps add up */
 	float x = sin_(3 * step + spin * RAD), y = cos_(3 * step + spin * RAD);
 	int i, k;
 	V2 p[3];
-	const float zoom = maxf(za / zb, zb / za) - 1;
+	enum { TURNS = 1024 };
+	static float turn_c[TURNS], turn_d[TURNS];      /* an element's size and turn: the map is a blob, here by the square of the distance to it */
 	View v[SETS * SETS];
+	const float wide = W / 2 + 30, high = H / 2 + 60;
 	sets(t, half);
 	for (i = 0; i < SETS * SETS; i++) v[i] = view(-cv(&sf_z, when_of[i]), 0, 0, .32f);
-	for (k = 3; k < 10003; k++) {
-		const float r = 1.477f * sqrt_((float)k), px = x * r, py = y * r, nx = x * cs + y * sn;
-		y = y * cs - x * sn; x = nx;
-		{
-			const float u = px * (1 / 147.7f), w = py * (1 / 209.4f);       /* the map's place, its y down */
-			float m, s, a, c, d;
-			if (fabs_(px) * size(v) > W / 2 + 30 || fabs_(py) * size(v) > H / 2 + 60) continue;
-			m = 1 - blob((u - .09f) * 1.7778f / 5.7f, (w - .52f) / .2f, 2.75f, 12.94f) + 1 - blob(u * 1.7778f, w, .002f, .18f);
-			s = s0 * maxf(0, 1 - 1.261f * m);
-			if (s < .01f) continue;
-			a = (rot - 249.7f * m) * RAD;
-			c = cos_(a) * s; d = sin_(a) * s;       /* turned by a, then by where it stands: x, y are its sine and cosine */
-			{
-				const float ux = -(d * y + c * x), uy = c * y - d * x;  /* its first corner; the others a third of a turn on */
-				const float wx = .8660254f * uy, wy = -.8660254f * ux;
-				const int e = enough((fabs_(px) + fabs_(py)) * zoom * size(v)), first = (e >> 1) * (e >> 1);
-				for (i = first; i < first + e; i++) {
-					const V2 o = at(v + i, px, py);
-					const float q = v[i].xx;
-					p[0].x = o.x + ux * q; p[0].y = o.y - uy * q;
-					p[1].x = o.x + (wx - .5f * ux) * q; p[1].y = o.y - (wy - .5f * uy) * q;
-					p[2].x = o.x - (wx + .5f * ux) * q; p[2].y = o.y + (wy + .5f * uy) * q;
-					poly(p, 3, NEG + FINE + i);
-				}
+	#define ELEMENT(m, c, d) { const float m_ = m, s_ = s0 * maxf(0, 1 - 1.261f * m_), a_ = (rot - 249.7f * m_) * RAD; c = d = 0; if (s_ >= .01f) { c = cos_(a_) * s_; d = sin_(a_) * s_; } }
+	for (i = 0; i < TURNS; i++) ELEMENT(1 - blob(sqrt_((i + .5f) * (38.f / TURNS)), 0, 2.75f, 12.94f), turn_c[i], turn_d[i])
+	{
+		const float big = v[0].xx, last = (wide * wide + high * high) / (big * big * 1.477f * 1.477f), move = (maxf(za / zb, zb / za) - 1) * big;
+		const int end = last < 10000 ? 3 + (int)last : 10003;
+		for (k = 3; k < end; k++) {
+			const float r = 1.477f * sqrt_((float)k), px = x * r, py = y * r, nx = x * cs + y * sn, ax = fabs_(px), ay = fabs_(py);
+			float u, w, c, d, near_;
+			int e, first;
+			V2 o[MOMENTS];
+			y = y * cs - x * sn; x = nx;
+			if (ax * big > wide || ay * big > high) continue;
+			u = px * (1 / 147.7f); w = py * (1 / 209.4f);   /* the map's place, its y down */
+			near_ = u * u * (1.7778f * 1.7778f) + w * w;
+			{ const float mu = (u - .09f) * (1.7778f / 5.7f), mw = (w - .52f) / .2f, far_ = mu * mu + mw * mw;
+			  if (near_ < .0085f) ELEMENT(1 - blob(sqrt_(far_), 0, 2.75f, 12.94f) + 1 - blob(sqrt_(near_), 0, .002f, .18f), c, d)
+			  else { i = far_ * (TURNS / 38.f); c = turn_c[i]; d = turn_d[i]; } }
+			if (c == 0 && d == 0) continue;
+			{       /* turned, then by where it stands: x, y are its sine and cosine; its first corner, the others a third of a turn on */
+				const float ux = -(d * y + c * x) * big, uy = (c * y - d * x) * big, wx = .8660254f * uy, wy = -.8660254f * ux;
+				p[0].x = ux; p[0].y = -uy; p[1].x = wx - .5f * ux; p[1].y = .5f * uy - wy; p[2].x = -wx - .5f * ux; p[2].y = wy + .5f * uy;
 			}
+			e = enough((ax + ay) * move); first = (e >> 1) * (e >> 1);
+			for (i = 0; i < e; i++) { const View *q = v + first + i; o[i].x = q->ox + px * q->xx; o[i].y = q->oy + py * q->yy; }
+			poly_at(p, 3, o, e, NEG + FINE + first);
 		}
 	}
 	if (tri > 0) for (i = 0; i < n; i++) { const View o = view(-cv(&sf_z, when[i]), 0, 0, 0); ngon(&o, 3, 2 * tri, BLACK + i); }

@@ -143,37 +143,43 @@ static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7
 	rib.sin0 = C(ex_sin0); rib.spa = C(ex_spa); rib.spb = C(ex_spb);
 	for (i = -3; i <= 3; i++) {
 		static const float cyan[4][3] = { { 0, 1, 1 }, { 0, 0, 1 }, { 1, 0, 1 }, { 1, 1, 0 } };
-		float d = (.5f + .15f * i) * 3, c[3], ax = 0, ay = 0, bx = 0, by = 0;
-		int seen = 0;
+		float d = (.5f + .15f * i) * 3, c[3];
+		V2 a = { 0, 0 }, b = { 0, 0 };          /* the two sides, a step ago */
+		V3 way[STEPS + 3];
+		int seen = 0, face = 0;                 /* face: the last piece's colour, 0 = no piece */
+		const int ink_ = RGB + 3 + i;
 		k = d; d -= k;
 		for (j = 0; j < 3; j++) {
 			float v = cyan[k][j] + (cyan[k + 1][j] - cyan[k][j]) * d;
 			v = pow_(v + lift * (1 - v), power);
 			c[j] = minf(224, -64 * log_(maxf(v, .03f)));
 		}
-		colour(RGB + 3 + i, 0, round_(c[0]), round_(c[1]), round_(c[2]));
+		colour(ink_, 0, round_(c[0]), round_(c[1]), round_(c[2]));
+		for (j = 0; j < STEPS + 3; j++) way[j] = rib_at(-44.75f + (j - 1) * (89.5f / STEPS) + shift + i * step, i);
 		for (j = 0; j <= STEPS; j++) {
 			const float u = -44.75f + j * (89.5f / STEPS) + shift + i * step;
-			const V3 p = rib_at(u, i), n = rib_at(u + .01f, i);
-			V3 a = { n.x - p.x, n.y - p.y, n.z - p.z }, o, e, l, r;
+			const V3 p = way[j + 1], *n = way + j;
+			V3 d = { n[2].x - n[0].x, n[2].y - n[0].y, n[2].z - n[0].z }, o, e, l, r;
 			const float turn_ = ((u + phase) / 17.36f + each * i) * within(u, s0, s1, 123.2f), cs = cos_(turn_), sn = sin_(turn_);
-			float f = 1 / sqrt_(a.x * a.x + a.y * a.y + a.z * a.z + 1e-12f), g;
-			a.x *= f; a.y *= f; a.z *= f; g = 1 / sqrt_(a.x * a.x + a.y * a.y + 1e-12f);
-			o.x = a.y * g; o.y = -a.x * g; o.z = 0;
-			e.x = o.x * cs + (a.y * o.z - a.z * o.y) * sn; e.y = o.y * cs + (a.z * o.x - a.x * o.z) * sn; e.z = o.z * cs + (a.x * o.y - a.y * o.x) * sn;
+			float f = 1 / sqrt_(d.x * d.x + d.y * d.y + d.z * d.z + 1e-12f), g;
+			d.x *= f; d.y *= f; d.z *= f; g = 1 / sqrt_(d.x * d.x + d.y * d.y + 1e-12f);
+			o.x = d.y * g; o.y = -d.x * g; o.z = 0;
+			e.x = o.x * cs + (d.y * o.z - d.z * o.y) * sn; e.y = o.y * cs + (d.z * o.x - d.x * o.z) * sn; e.z = o.z * cs + (d.x * o.y - d.y * o.x) * sn;
 			f = .495f * wide;
 			l = mul(&cam, p.x - e.x * f, p.y - e.y * f, p.z - e.z * f); r = mul(&cam, p.x + e.x * f, p.y + e.y * f, p.z + e.z * f);
 			if (l.z > .1f && r.z > .1f) {
 				const float kl = H / 2 * COT / l.z, kr = H / 2 * COT / r.z;
-				const float lx = W / 2 + l.x * kl, ly = H / 2 - l.y * kl, rx = W / 2 + r.x * kr, ry = H / 2 - r.y * kr;
-				if (seen) {
-					V2 q[4] = { { ax, ay }, { bx, by }, { rx, ry }, { lx, ly } };
-					const float cr0 = (bx - ax) * (ry - ay) - (by - ay) * (rx - ax), cr1 = (rx - ax) * (ly - ay) - (ry - ay) * (lx - ax);
-					poly(q, 4, cr0 + cr1 > 0 ? RGB + 3 + i : RGB + 3 + i + NEG);
+				const V2 na = { W / 2 + l.x * kl, H / 2 - l.y * kl }, nb = { W / 2 + r.x * kr, H / 2 - r.y * kr };
+				if (seen) {             /* a piece a, b, nb, na; the side that two of them share cancels, but where the ribbon turns over */
+					const float cr0 = (b.x - a.x) * (nb.y - a.y) - (b.y - a.y) * (nb.x - a.x), cr1 = (nb.x - a.x) * (na.y - a.y) - (nb.y - a.y) * (na.x - a.x);
+					const int now = cr0 + cr1 > 0 ? ink_ : ink_ + NEG;
+					if (face != now) { if (face) poly_edge(b, a, face); poly_edge(a, b, now); face = now; }
+					poly_edge(b, nb, now); poly_edge(na, a, now);
 				}
-				ax = lx; ay = ly; bx = rx; by = ry; seen = 1;
-			} else seen = 0;
+				a = na; b = nb; seen = 1;
+			} else { if (face) poly_edge(b, a, face); seen = face = 0; }
 		}
+		if (face) poly_edge(b, a, face);
 	}
 	tones(4, ink, 0);
 	show(CURVES, 0, 0, 0, smeared ? small_row : row);
@@ -211,14 +217,16 @@ static void scene_stripes(float t, Row *row)                    /* 175.3 - 180.1
 	const float sy = C(st_sy), w = 54.9f * C(st_sx), h = 54.9f * sy / 17.01f, lit = 1 - .5f * C(st_cut), spin = C(st_spin), sat = C(st_sat), bri = C(st_bri) / 24;
 	View b = view(-C(st_z), 0, 0, 0);
 	int i, k;
+	const int half = lit == .5f;                            /* the same turned half round, but for a pixel or so: made exact */
 	b = turn(&b, 0, 0, 1, 1, C(st_rot));
+	if (half) draw_half();
 	if (lit > 0) for (i = 0; i < 24; i++) {
 		const View v = turn(&b, 0, 0, 1, 1, spin * i / 24);
 		float c[3];
 		hsb(i * 15, sat, bri, 1, c);
 		colour(RGB + i, 0, c[0] * 1024 + .5f, c[1] * 1024 + .5f, c[2] * 1024 + .5f);
 		for (k = -8; k <= 8; k++) {
-			const View o = turn(&v, 0, .804f * sy + (k + .5f - lit / 2) * h, 1, 1, 0);
+			const View o = turn(&v, 0, (half ? .25f * h : .804f * sy) + (k + .5f - lit / 2) * h, 1, 1, 0);
 			box(&o, w, lit * h, RGB + i);
 		}
 	}

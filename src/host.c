@@ -10,11 +10,13 @@
 
 static u8 out[MAXW * MAXH][3];
 static int rows;
+static char seen[MAXH];
 static void *big(unsigned long n) { return aligned_alloc(16, (n + 15) & ~15ul) ? memset(aligned_alloc(16, (n + 15) & ~15ul), 0, n) : 0; }
 static void row(int y, const u32 *l)
 {
 	int x;
-	if (y != rows++) { fprintf(stderr, "row %d out of order\n", y); exit(2); }
+	if (y < 0 || y >= H || seen[y]++) { fprintf(stderr, "row %d again\n", y); exit(2); }
+	rows++;
 	for (x = 0; x < W; x++) {
 		const int c = l[x >> 1] >> (x & 1 ? 0 : 16) & 0xffff;
 		out[y * W + x][0] = (c >> 11) * 255 / 31; out[y * W + x][1] = (c >> 5 & 63) * 255 / 63; out[y * W + x][2] = (c & 31) * 255 / 31;
@@ -51,7 +53,7 @@ int main(int argc, char **argv)
 	if (argc == 4 && !strcmp(argv[1], "audio")) return audio(argv[2], atof(argv[3]));
 	if (argc < 4 || !show_init(big, getenv("HIRES") != 0)) return 1;
 	for (t = atof(argv[1]), to = atof(argv[2]), step = atof(argv[3]); t < to; t += step) {
-		rows = 0;
+		rows = 0; memset(seen, 0, sizeof seen);
 		if (argc > 4) show_card(argv[4][0] == 'e', minf(1, t), row); else show_frame(t, row);
 		if (draw_lost) { fprintf(stderr, "%.2f: %d shapes lost\n", t, draw_lost); draw_lost = 0; }
 		if (rows != H) { fprintf(stderr, "%d rows\n", rows); exit(2); }
