@@ -318,7 +318,7 @@ static __attribute__((noinline)) const char *run(int hires, int stats, long from
 		p96UnlockBitMap(sb[b]->sb_BitMap, lock);
 		while (!ChangeScreenBuffer(scr, sb[b])) WaitTOF();
 		t1 = eclock() - t1;
-		if (!playing) { card = 2; drawing = copying = 0; continue; }
+		if (!playing) { if (card == 1) show_ahead(); card = 2; drawing = copying = 0; continue; }
 		showing += t1; t1 = eclock() - t0; all += t1; drawn++;
 		while (scene + 1 < SCENES && t >= scenes[scene + 1].from) scene++;
 		took[scene] += t1; count[scene]++;

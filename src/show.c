@@ -331,28 +331,43 @@ static void torus_map(float t)
 		}
 	}
 }
+/* it turns from 30.39 to 36.71 s only: a map for each 1/15 s, kept, 255 = light */
+enum { MAPS = 96 };
+static u8 *maps, made[MAPS];
+static const u8 *map_near(float t)
+{
+	const int n = clampf((t - 30.391136f) * 15 + .5f, 0, MAPS - 1);
+	u8 *const m = maps + n * (MAP * MAP);
+	int i;
+	if (!made[n]) {
+		torus_map(30.391136f + n * (1 / 15.f)); made[n] = 1;
+		for (i = 0; i < MAP * MAP; i++) m[i] = val[i] * 255 + 2048 >> 12;
+	}
+	return m;
+}
+void show_ahead(void) { int i; for (i = 0; i < MAPS; i++) map_near(30.4f + i * (1 / 15.f)); }
 /* the big halftone: dots of 9.5 or more, less where the torus is light */
 #define COLS 170.9f
 #define ROWS 99.f
 #define COL_W 20.15f
 #define ROW_H 34.83f
 static void big_cells(Blur *b, const View *v, int step) { blur_cells(b, v, step, (.5f - COLS / 2) * COL_W, (.5f - ROWS / 2) * ROW_H, COL_W, ROW_H); }
-static void halftone(const Blur *b, float sx)
+static void halftone(const Blur *b, float sx, const u8 *map_)
 {
 	enum { ONE = 65536, PER_COL = (int)(MAP / COLS * ONE), PER_ROW = (int)(MAP / ROWS * ONE), LAST = (MAP - 1) * ONE,
 	       FIRST_COL = (int)((MAP / 2 - .5f - (COLS / 2 - .5f) * MAP / COLS) * ONE), FIRST_ROW = (int)((MAP / 2 - .5f + (ROWS / 2 - .5f) * MAP / ROWS) * ONE) };
 	const Range g = blur_range(b, COLS, ROWS, COL_W, ROW_H, 2 * sx + 1);
-	const int full = 2 * sx * (4096 / COL_W) + .5f;
+	const int full = 2 * sx * (4096 / COL_W * 4096 / 4080) + .5f;
 	int c, r;
 	for (r = g.r0; r <= g.r1; r++) for (c = g.c0 + ((g.c0 ^ r) & 1); c <= g.c1; c += 2) {
 		const int mx = FIRST_COL + c * PER_COL, my = FIRST_ROW - r * PER_ROW;   /* the dot's place on the map */
 		int s = 0;
 		if (mx > 0 && my > 0 && mx < LAST && my < LAST) {
-			const s16 *q = val + (my >> 16) * MAP + (mx >> 16);
+			const u8 *q = map_ + (my >> 16) * MAP + (mx >> 16);
 			const int fx = mx >> 8 & 255, fy = my >> 8 & 255, a = (q[0] << 8) + (q[1] - q[0]) * fx, d = (q[MAP] << 8) + (q[MAP + 1] - q[MAP]) * fx;
-			s = (a << 8) + (d - a) * fy >> 16;
+			s = (a << 8) + (d - a) * fy >> 12;
 		}
-		if (s < 4096) blur_dot(b, c, r, full * (4096 - s) + 2048 >> 12);
+		if (s < 4080) blur_dot(b, c, r, full * (4080 - s) + 2048 >> 12);
 	}
 }
 
@@ -447,7 +462,7 @@ static void scene_dots(float t, Row *row)                       /* 26.67 - 31.62
 			blur_dot(&b, c, r, m[x * x + y * y >> 4]);
 		}
 	}
-	if (big > 0) { torus_map(t); big_cells(&b, v, 1); halftone(&b, big); }
+	if (big > 0) { big_cells(&b, v, 1); halftone(&b, big, map_near(t)); }
 	show(GREY, 1, 1, 1, row);
 }
 
@@ -457,10 +472,9 @@ static void scene_lace(float t, Row *row)                       /* 31.62 - 39.26
 	const View v = view(-C(iso_z), 120, 0, 0);
 	const float s = C(iso_s) + C(iso_beat), wipe = C(iso_wipe);
 	Blur b;
-	torus_map(t);
 	colour(WHITE, 0, 256, 0, 0); colour(HIDE, 0, 0, 256, 0);
 	b.from = b.to = v; b.col = WHITE; b.still = 1; big_cells(&b, &v, 0);
-	halftone(&b, s);
+	halftone(&b, s, map_near(t));
 	if (wipe > 0) box(&v, 440.6f * 4.19f, 288.9f * wipe, HIDE);
 	show(MASKED, 1, 0, 0, row);
 }
@@ -804,10 +818,10 @@ int show_init(void *(*big)(unsigned long), int hires)
 	int i;
 	if (!m) return 0;
 	draw_init(m, hires);
-	near = big(MAP * MAP * 2L); val = big(W * H * 2L);
+	near = big(MAP * MAP * 2L); val = big(W * H * 2L); maps = big(MAPS * (long)(MAP * MAP));
 	shades(); all_used();
 	for (i = 0; i <= MAJ; i++) { sn[i] = sin_(i * (2 * PI / MAJ)); cs[i] = cos_(i * (2 * PI / MAJ)); }
-	return near && val;
+	return near && val && maps;
 }
 void show_frame(float t, Row *row)
 {

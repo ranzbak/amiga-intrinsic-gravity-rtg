@@ -32,6 +32,8 @@ used an inverting blend, or a curve for each colour.
   dots do. The stamps take 1.5 MB in the end; when their 2 MB are full, or at the edge of the screen, a dot is drawn as before.
 - The stripes are the same turned half round, so half the picture is drawn and the other half is its mirror (`draw_half()`).
 - The torus of the halftone leaves out the triangles that face away, and steps from row to row in whole numbers.
+  It turns for 6.3 s only: a map for each 1/15 s is made while the start card stands (`show_ahead()`), 1.5 MB.
+- The ZIP has to fit on a floppy: tables are made on the Amiga, not stored. The build stops above 880,000 bytes.
 - The striped torus copies its pixels from a table (`shades()`), by their place in a stripe and by how fast the distance changes, which is the
   same for a whole triangle. Its slices are drawn from the far side to the near one, so it needs no depth map; only the outline is looked at again.
 - An edge's rows in a band are one call (`am_edge`).

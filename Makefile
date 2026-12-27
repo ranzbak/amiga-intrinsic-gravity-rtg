@@ -42,6 +42,7 @@ Intrinsic.zip: Intrinsic Intrinsic.info README.md LICENSE
 	rm -rf build/dist $@; mkdir -p build/dist/Intrinsic
 	cp Intrinsic Intrinsic.info README.md LICENSE build/dist/Intrinsic; cp build/Drawer.info build/dist/Intrinsic.info
 	cd build/dist && zip -qrX9 ../../$@ Intrinsic.info Intrinsic
+	@test `wc -c < $@` -le 880000 || { echo "$@: too large for a floppy"; rm $@; false; }     # an FFS floppy holds 886272 bytes
 # a test of the AMMX loops for the Amiga, its report also on the serial line; see its source
 build/Steps: tools/bench/steps.c tools/bench/steps.S tools/bench/steps_expected.h src/ammx.S src/ammx.h | build
 	$(CROSS)gcc $(M68K) -w -g -flto -flto-partition=one -fwhole-program -Isrc -Wl,--emit-relocs,-Ttext=0 tools/bench/steps.c tools/bench/steps.S -o $@.elf
