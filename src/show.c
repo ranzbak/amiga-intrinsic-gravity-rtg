@@ -194,9 +194,11 @@ enum { INSIDE = 0x20, TWO = INSIDE * 0x10001, STEEP = 64, FINE_STEPS = 1024 };
 static u16 shade[STEEP][1024];
 static u8 steep[FINE_STEPS + 1];                                /* the row for so many 1/1024 stripe a pixel; the last one also for more */
 INLINE u32 grey565(int v) { return (v & 0xf8) << 8 | (v & 0xfc) << 3 | v >> 3; }
+static int wave_[1025];                                         /* sines, 32768 = 1 */
 static void shades(void)
 {
 	int i, k, n = 0;
+	for (i = 0; i <= 1024; i++) wave_[i] = round_(32768 * sin_fine(i * (PI / 512)));
 	for (i = 0; i < STEEP; i++) {
 		const float g = exp_((i - STEEP + 1) * (6.93f / (STEEP - 1)));                  /* 1/1024 to 1 */
 		const float slope = 256 / g * (g > .5f ? .25f / g : 1);                         /* finer than the pixels: they fade */
@@ -320,7 +322,6 @@ static void stripe(const Spot *a, const Spot *b, const Spot *c)
 	}
 }
 
-static int wave_[1025];                                         /* sines, 32768 = 1 */
 INLINE int turned(u32 a) { const int *w = wave_ + (a >> 22); return w[0] + ((w[1] - w[0]) * (int)(a >> 14 & 255) >> 8); }
 /* The sunflower's triangles and the dots: small, black, and as black where they overlap. So no edges and no sums over a line: from the
    place comes how much of a pixel one covers, 8 pixels at a time, and that goes off a band of brightness, a byte a pixel */
@@ -1022,7 +1023,7 @@ static void scene_sunflower(float t, Row *row)                  /* 106.46 - 135.
 	int i, k;
 	u32 a = step * 3 + TURN32(spin * RAD);
 	int x, y;
-	if (!root[3]) { for (k = 0; k < ALL; k++) root[k] = minf(65535, ROOT * sqrt_((float)k) + .5f); for (i = 0; i <= 1024; i++) wave_[i] = round_(32768 * sin_fine(i * (PI / 512)));
+	if (!root[3]) { for (k = 0; k < ALL; k++) root[k] = minf(65535, ROOT * sqrt_((float)k) + .5f);
 		for (i = 0; i < TURNS; i++) map[i] = 32768 * (1 - blob(sqrt_((i + .5f) * (1 / 32.f)), 0, 2.75f, 12.94f)) + .5f; }
 	x = turned(a); y = turned(a + (1u << 30));
 	for (i = 0; i < SETS; i++) {

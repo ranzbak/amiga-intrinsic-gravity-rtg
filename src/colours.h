@@ -34,22 +34,28 @@ static void hsb(float hue, float sat, float bri, float keep, float *c)  /* keep:
 }
 
 /* ------------------------------------------------------------------ 2:15 seven ribbons, inks on paper */
-static float step3(float a, float b, float x) { x = clampf((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }
-static float within(float u, float a, float b, float soft) { return step3(a, a + soft, u) * (1 - step3(b, b + soft, u)); }
+static float ramp(float x) { x = clampf(x, 0, 1); return x * x * (3 - 2 * x); }
+static float within(float u, float a, float b, float soft) { return ramp((u - a) * (1 / soft)) * (1 - ramp((u - b) * (1 / soft))); }
+/* angles of up to 32 turns, 2^32 = a turn, and their sines, 131072 = 1: in whole numbers, that is three times as quick */
+INLINE u32 angle(float x) { return (u32)(int)(x * (67108864 / (2 * PI))) << 6; }
+INLINE int sine(u32 a) { const int *w = wave_ + (a >> 22); return w[0] * 4 + ((w[1] - w[0]) * (int)(a >> 12 & 1023) >> 8); }
 static struct { V3 pa, aa, fa, pb, ab, fb; float sin0, spa, spb; } rib;
-/* n points of ribbon i's way, from u on, du apart. Each of its six waves goes on by turning: a sine is slow, a product is not */
+/* n points of ribbon i's way, from u on, du apart: two waves each way */
 static void rib_way(V3 *way, int n, float u, float du, float i)
 {
-	struct { float s, c, ds, dc; } w[6];
+	struct { u32 at, step; int size; } w[6];
 	int k;
 	for (k = 0; k < 6; k++) {
-		const float *const g = &rib.pa.x + (k > 2 ? 6 : 0) + k, a = u * g[0] + g[6] + i * (k > 2 ? rib.spb : rib.spa);
-		w[k].s = g[3] * sin_(a); w[k].c = g[3] * cos_(a); w[k].ds = sin_(du * g[0]); w[k].dc = cos_(du * g[0]);
+		const float *const g = &rib.pa.x + (k > 2 ? 6 : 0) + k;
+		w[k].at = angle(u * g[0] + g[6] + i * (k > 2 ? rib.spb : rib.spa)); w[k].step = angle(du * g[0]); w[k].size = round_(g[3] * 1024);
 	}
 	for (; n; n--, way++, u += du) {
-		const float s = within(u, rib.sin0, 819, 72.1f);
-		way->x = s * (w[0].s + w[3].s); way->y = s * (w[1].s + w[4].s) + (u + 72.09f) * 2.46f * within(u, -200.6f, -84.51f, 21.94f); way->z = s * (w[2].s + w[5].s);
-		for (k = 0; k < 6; k++) { const float v = w[k].s; w[k].s = v * w[k].dc + w[k].c * w[k].ds; w[k].c = w[k].c * w[k].dc - v * w[k].ds; }
+		const float s = ramp((u - rib.sin0) * (1 / 72.1f)) * (1 / 134217728.f);
+		way->x = way->y = way->z = 0;
+		#define WAVES(k) (sine(w[k].at) * w[k].size + sine(w[k + 3].at) * w[k + 3].size)
+		if (s > 0) { way->x = s * WAVES(0); way->y = s * WAVES(1); way->z = s * WAVES(2); }
+		if (u < -62.57f) way->y += (u + 72.09f) * 2.46f * within(u, -200.6f, -84.51f, 21.94f);
+		for (k = 0; k < 6; k++) w[k].at += w[k].step;
 	}
 }
 /* the slope at p[0], a step long, of a curve through p[-2] to p[2] */
@@ -157,7 +163,7 @@ static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7
 		static const float cyan[4][3] = { { 0, 1, 1 }, { 0, 0, 1 }, { 1, 0, 1 }, { 1, 1, 0 } };
 		float d = (.5f + .15f * i) * 3, c[3];
 		V2 a = { 0, 0 }, b = { 0, 0 }, p = { 0, 0 };    /* the two sides, a step ago */
-		V3 way[STEPS + 6], t0, t1;
+		V3 way[STEPS + 6], t0, t1, now_;       /* now_: the slope at the next piece's start */
 		float tp = 1;                           /* where p is: 0 = a, 1 = b */
 		int seen = 0, face = 0;                 /* face: the last piece's colour, 0 = no piece */
 		const int ink_ = RGB + 3 + i;
@@ -170,6 +176,7 @@ static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7
 		colour(ink_, 0, round_(c[0]), round_(c[1]), round_(c[2])); colour(ink_ + 7, 0, 2 * round_(c[0]), 2 * round_(c[1]), 2 * round_(c[2]));
 		rib_way(way, STEPS + 6, -44.75f - 2 * (89.5f / STEPS) + shift + i * step, 89.5f / STEPS, i);
 		float at = 0, even = 1, some = 1;
+		t0 = t1 = now_ = slope(way + 2);        /* t0 too: a register loaded with what the stack happens to hold can trap */
 		for (j = 0; j <= STEPS; ) {
 			/* a curve from way[j + 2] to the next, or the one after that where it is straight, in pieces that keep it within a fraction of a pixel: even, by how far from
 			   straight the middle is, and shorter where the sides turn: they turn as d does on the plane z = 0, so nearly all at
@@ -178,13 +185,14 @@ static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7
 			if (at == 0) {
 				const float near = H / maxf(mul(&cam, n->x, n->y, n->z).z, 1);
 				float bend;
-				some = minf(3 / sqrt_(wide * near), 1); t0 = slope(n);
+				some = minf(3 / sqrt_(wide * near), 1); t0 = now_;
 				for (len = j + 2 <= STEPS ? 2 : 1; ; len = 1) {
 					t1 = slope(j < STEPS ? n + len : n);
 					const float x = t1.x - t0.x, y = t1.y - t0.y, z = t1.z - t0.z;
 					bend = (x * x + y * y + z * z) * near * near * .25f;    /* the square of the pieces' square */
 					if (len == 1 || bend < .25f && fabs_(t0.x * t1.y - t0.y * t1.x) < some * (t0.x * t1.x + t0.y * t1.y)) break;
 				}
+				now_ = t1;
 				even = bend < 1 ? 1 : 1.f / (int)(1 + sqrt_(sqrt_(bend)));
 				if (len == 2) { t0.x += t0.x; t0.y += t0.y; t0.z += t0.z; t1.x += t1.x; t1.y += t1.y; t1.z += t1.z; }
 			}
@@ -193,7 +201,9 @@ static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7
 			#define ON(x) { const float a_ = t0.x, b_ = t1.x, c_ = n[len].x - n[0].x, q = 3 * c_ - 2 * a_ - b_, w_ = a_ + b_ - 2 * c_; \
 				mid.x = n[0].x + at * (a_ + at * (q + at * w_)); d.x = a_ + at * (2 * q + at * 3 * w_); more.x = 2 * q + at * 6 * w_; }
 			ON(x) ON(y) ON(z)
-			const float turn_ = ((u + phase) / 17.36f + each * i) * within(u, s0, s1, 123.2f), cs = cos_(turn_), sn = sin_(turn_);
+			const float turn_ = ((u + phase) / 17.36f + each * i) * within(u, s0, s1, 123.2f);
+			const u32 turned_ = angle(turn_);
+			const float cs = sine(turned_ + (1u << 30)) * (1 / 131072.f), sn = sine(turned_) * (1 / 131072.f);
 			float f = 1 / sqrt_(d.x * d.x + d.y * d.y + d.z * d.z + 1e-12f), g;
 			{
 				const float rest = fabs_(d.x * more.y - d.y * more.x) - some * (d.x * more.x + d.y * more.y);
