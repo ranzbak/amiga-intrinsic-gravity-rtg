@@ -648,9 +648,10 @@ am_masked:
 am_layers:
 	greys	h_layers
 
-/* with the tables, a3 for the even pixels, a4 for the odd ones: 16 bytes for each 1/32: r, g, b */
+/* with the tables, a3 for the even pixels, a4 for the odd ones: 16 bytes for each 1/16 of the sum, to 511: r, g, b */
 	.macro	lookup an,to
 	am	PMAXSW,E(1),E(0),E(8)
+	am	PMINSW,E(2),E(8),E(8)
 	am	PMUL88,E(6),E(8),E(8)
 	am	PAND,E(7),E(8),0
 	vperm	0x0123,0x0123,0,0,1
@@ -663,7 +664,7 @@ am_layers:
 am_curves:
 	linestart
 	move.l	%d1,%d3
-	amw	128,E(6)
+	amw	256,E(6)
 	amw	0xfff0,E(7)
 1:	tst.b	(%a1)+
 	beq	4f

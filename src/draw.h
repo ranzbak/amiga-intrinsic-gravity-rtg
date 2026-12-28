@@ -27,7 +27,7 @@ enum { GREY,                   /* r, clamped to 0..1 */
        CURVES,                  /* a table for each colour: curve[] */
        POSTER };                /* tone, where a (XOR) lets it through */
 
-extern u16 curve[1024][2][4];   /* CURVES: 1/32 of the sum to its part, r, g or b, of an RGB565 pixel, in two roundings for a dither */
+extern u16 curve[1024][2][4];   /* CURVES: 1/16 of the sum to its part, r, g or b, of an RGB565 pixel, in two roundings for a dither */
 extern struct tone { s16 by[4], more[2][4]; } tone;     /* POSTER: a sum, or 0 for a, to 0..255: times by / 65536, and more, in two roundings */
 extern int ammx;
 

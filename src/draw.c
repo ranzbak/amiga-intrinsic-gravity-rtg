@@ -441,8 +441,8 @@ INLINE u32 resolve(const Px *s, int mode, int odd)
 		#define LIGHT(i) (byte((c[i] * tone.by[i] >> 16) + more[i]) * a >> 8)
 		return LIGHT(1) >> 3 << 11 | LIGHT(2) >> 2 << 5 | LIGHT(3) >> 3; }
 	default: {
-		int r = c[1] >> 5, g = c[2] >> 5, b = c[3] >> 5;
-		r = r < 0 ? 0 : r; g = g < 0 ? 0 : g; b = b < 0 ? 0 : b;
+		int r = c[1] >> 4, g = c[2] >> 4, b = c[3] >> 4;
+		r = r < 0 ? 0 : r > 1023 ? 1023 : r; g = g < 0 ? 0 : g > 1023 ? 1023 : g; b = b < 0 ? 0 : b > 1023 ? 1023 : b;
 		return curve[r][odd][0] | curve[g][odd][1] | curve[b][odd][2]; }
 	}
 }
