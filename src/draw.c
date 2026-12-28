@@ -224,7 +224,8 @@ INLINE void put(Px *p, u8 *m, int x, int nx, int h, const Px *c, int k0, int k1)
 	}
 }
 #ifdef __mc68000__
-static Side sides[128];                 /* rows of discs in this band, drawn all at once */
+enum { SIDES = 128, PER_DISC = 2 * BAND + 2 };        /* a disc has two a line, and two more where it is cut in the middle */
+static Side sides[SIDES];               /* rows of discs in this band, drawn all at once */
 static int nsides;
 INLINE void side(Px *p, u8 *m, int x, int nx, int h, const Px *c)
 {
@@ -372,7 +373,7 @@ INLINE void band_of(int b, int k0, int k1)
 			int w;
 			if (!ammx && ch >= 0 && r->x >= R && r->x + R < W << FX) y = disc_in(r, q->c + ch, m, 4 * stride, y, till, c->c[ch]);
 #ifdef __mc68000__
-			if (nsides > 128 - 16) { am_sides(sides, nsides); nsides = 0; }
+			if (nsides > SIDES - PER_DISC) { am_sides(sides, nsides); nsides = 0; }
 #endif
 			w = chord(y - r->y1, R, k);
 			COUNT(1);
@@ -396,8 +397,8 @@ INLINE void band_of(int b, int k0, int k1)
 			}
 #ifdef __mc68000__
 			if (ammx) {             /* all its rows at once, when they are on the screen */
-				const int end_ = x + (r->dx >> 4) * (till - y);         /* or up to 64 further */
-				if (x >= 0 && end_ >= 0 && x < W << FX && end_ < (W << FX) - 64) { am_edge(r, q, m, c, till, stride * 8); x = r->x; y = till; }
+				const int end_ = x + (r->dx >> 4) * (till - y);         /* or a little further: 15 a line */
+				if (x >= 0 && end_ >= 0 && x < W << FX && end_ < (W << FX) - 16 * BAND) { am_edge(r, q, m, c, till, stride * 8); x = r->x; y = till; }
 			}
 #endif
 			while (y < till) {

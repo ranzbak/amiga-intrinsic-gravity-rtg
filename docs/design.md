@@ -23,7 +23,7 @@ along the line then gives the shape, with exact soft edges. So shapes only add u
 numbers a pixel. A mode turns the sum into light at the end of the line: 1 + 1 = 0 for the black and white scenes, where the original
 used an inverting blend, or a curve for each colour.
 
-- Edges hang in lists by bands of 4 lines (2 with HIRES), so that the sums of a band stay in the data cache.
+- Edges hang in lists by bands of 8 lines (4 with HIRES), so that the sums of a band stay in the data cache.
 - A mark for each 8 pixels tells where something was added. Between marks the colour is constant.
 - What there are thousands of is worked out in fixed point: grids of dots (`blur_cells()`, `blur_dot()` in `src/show.c`), the
   sunflower. Floats in a row make this core wait for each result.
