@@ -377,6 +377,7 @@ static void tri_rows(const struct am_tri *t, u8 *p, int rows, int cells, int str
 #define MOST(a, b, c) (-LEAST(-(a), -(b), -(c)))
 static void tri_band(int b)
 {
+	enum { WIDE = 5 };                      /* cells of 8 pixels */
 	const int stride = W + 2 * MARGIN;
 	/* of the last triangle; the copies of one follow each other. To the corners, 32768 = 1: each looks away from a side; and the box */
 	int ux[3] = { 0 }, uy[3] = { 0 }, left_ = 0, right_ = 0, top = 0, bottom = 0, half = 0, few = 0;
@@ -419,7 +420,24 @@ static void tri_band(int b)
 		t.light = p->light << few;
 		cells = (x1 - x0 >> 3) + 1;
 		for (i = x0 + MARGIN >> 3; i <= x0 + MARGIN + 8 * cells - 1 >> 3; i++) lit_marks[i] = 1;
-		TRI_ROWS(&t, lit + MARGIN + (y0 & BAND_H - 1) * stride + x0, y1 - y0, cells, stride);
+		if (cells < WIDE) { TRI_ROWS(&t, lit + MARGIN + (y0 & BAND_H - 1) * stride + x0, y1 - y0, cells, stride); continue; }
+		/* a wide one 4 lines at a time, and without what is left and right of it: half of its box. A pixel gets something only where all
+		   three distances (the first without its 2 * one) are over 0 */
+		for (; y0 < y1; y0 += 4) {
+			const int rows = y1 - y0 < 4 ? y1 - y0 : 4;
+			int c0 = 0, c1 = cells - 1;
+			struct am_tri u = t;
+			for (i = 0; i < 3; i++) {
+				const int dx = t.dx[i], most = t.v[i] + (i ? 0 : 2 * t.one) + (t.dy[i] > 0 ? (rows - 1) * t.dy[i] : 0);
+				t.v[i] += 4 * t.dy[i];
+				if (dx > 0) { if (most <= 0) { const int c = -most / dx >> 3; if (c > c0) c0 = c; } }
+				else if (most <= 0) c1 = -1;
+				else if (dx < 0) { const int c = most / -dx >> 3; if (c < c1) c1 = c; }
+			}
+			if (c0 > c1) continue;
+			for (i = 0; i < 3; i++) u.v[i] += 8 * c0 * u.dx[i];
+			TRI_ROWS(&u, lit + MARGIN + (y0 & BAND_H - 1) * stride + x0 + 8 * c0, rows, c1 - c0 + 1, stride);
+		}
 	}
 }
 /* dots: 1/2 + (r r - d d) / 2 r at a distance d, 256 = 1 pixel: all of it a pixel's width further in, none further out, and the area is
