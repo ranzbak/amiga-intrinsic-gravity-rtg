@@ -50,19 +50,29 @@ LOW, MID, KICK_, HIGH = 610, 407, 305, 152       # F#1, C#2, F#2, F#3
 per_row = lambda per: PAL/per*ROW/SR             # samples
 # ---- kick and snare
 k = rows(band(m, 0, 1500), 18*bar, 18*bar+3, per_row(KICK_))
-KICK = ins('kick', k*np.minimum(1, np.arange(len(k))[::-1]/768), KICK_)
+def ends(x, a, b): return x*np.minimum(1, np.arange(len(x))/a)*np.minimum(1, np.arange(len(x))[::-1]/b)      # up in a samples, down in b
+KICK = ins('kick', ends(k, 12, 768), KICK_)
+KICK2 = ins('kick, two rows', ends(k[:int(1.98*per_row(KICK_))], 12, 512), KICK_)       # where the bass follows
 snare = band(m, 90, 9000); s = rows(snare, 27*bar+8, 27*bar+10, per_row(HIGH)); s *= np.minimum(1, np.arange(len(s))[::-1]/1200)*np.minimum(1, np.arange(len(s))/12)
 SNARE = ins('snare', s, HIGH)
-# ---- bass: under 300 Hz, eight bars, and its sweep
+# ---- bass: under 300 Hz, eight bars, and its sweep. Only the rows that bass() plays, each stretch from and to nothing: a start or
+#      a stop within a wave clicks
 low = band(m, 25, 300)
-BASS = ins('bass, eight bars', rows(low, 40*bar, 48*bar, 512), LOW)
-SWEEP = ins('bass, the sweep', rows(low, 46*bar, 48*bar, 512), LOW)
+STRETCH = [(3, 8), (12, 14)], [(0, 8), (10, 16)]        # the rows between the drums, in an even and an odd bar
+def stretches(x):
+    y = np.zeros(len(x))
+    for b in range(len(x)//(512*bar)):
+        for a, e in STRETCH[b & 1]: i, j = (b*bar+a)*512, (b*bar+e)*512; y[i:j] = ends(x[i:j], 24, 40)
+    return y
+BASS = ins('bass, eight bars', stretches(rows(low, 40*bar, 48*bar, 512)), LOW)
+SWEEP = ins('bass, the sweep', stretches(rows(low, 46*bar, 48*bar, 512)), LOW)
 # ---- hats, two bars each: where a kick sounds only what is over 1.5 kHz, at the snare nothing
 nosnare = ([1]*8+[0]*2+[1]*6)*2
 kicks = [1, 1, 1]+[0]*7+[1, 1, 0, 0, 1, 1]+[0]*16
 def hats(name, b, lo, hi, drums, gain=1.):
     n = per_row(HIGH)
-    x = rows(band(m, lo, hi), b*bar, (b+2)*bar, n)
+    f = band(m, lo, hi); x = rows(f, b*bar, (b+2)*bar, n)
+    if not drums: k = 400; u = np.arange(k)/k; x[-k:] = x[-k:]*(1-u)+rows(f, b*bar-k/n, b*bar+1, n)[:k]*u    # the seam: into what comes before the start
     if drums:
         y = rows(band(m, 1500, hi), b*bar, (b+2)*bar, n)
         x = only(x, np.array(nosnare)*(1-np.array(kicks)), n)+only(y, np.array(nosnare)*np.array(kicks), n)
@@ -97,11 +107,16 @@ def ph(b, n, drums=None, gain=1., kick=0):       # kick: one sounds with its fir
     if kick: j = 768*4; x[:j] = band48(x[:j*2])[:j]*np.linspace(1, 0, j)+x[:j]*np.linspace(0, 1, j)
     k = 192; x[:k] *= np.arange(k)/k; x[-k:] *= np.arange(k)[::-1]/k
     PH[b] = ins(f'phrase, bar {b}', x, MID, SIDE*gain)
+def rest(b, a, e):                              # the phrase itself from its row a, a quiet one, to a stop at row e, the last half row to nothing
+    _, x, v, _, _ = INS[PH[b]-1]; n = per_row(MID); x = x[int(a*n):][:int((e-a)*n)//2*2].astype(float)
+    x = np.round(ends(x, 1, n/2)).astype(np.int8); x[:2] = 0
+    INS.append(('its end', x, v, 0, MID)); return len(INS)
 Q = 1.4                                         # where no drums play
 ph(4, 4, gain=Q); ph(8, 7, gain=Q)
 ph(48, 8, D3)
 ph(80, 8, gain=Q, kick=1); ph(88, 8, gain=Q)
 ph(96, 8, D3); ph(104, 8, D3)
+END = rest(104, 110, 111.8)              # bar 111's last two rows: the next note is not to start
 ph(128, 4, gain=Q, kick=1); ph(132, 4, gain=Q); ph(136, 4, gain=Q); ph(143, 6, gain=Q)
 
 # ------------------------------------------------------------------ the song
@@ -122,8 +137,8 @@ for b in range(15, 129):
     if b == 95 or b in (63, 127): centre(r+8, SNARE); continue
     if b == 79: centre(r, KICK); centre(r+8, SNARE); centre(r+12, KICK); continue
     if even:
-        centre(r, KICK); centre(r+8, SNARE); centre(r+10, KICK)
-        if b != 78: centre(r+14, KICK)
+        centre(r, KICK); centre(r+8, SNARE); centre(r+10, KICK2 if b in HASBASS else KICK)
+        if b != 78: centre(r+14, KICK2 if b+1 in HASBASS else KICK)
         if b in HASBASS:
             bass(b, 3); bass(b, 12)
     else:
@@ -136,7 +151,7 @@ for b in range(0, BARS, 4):
 put(3, 15*bar, HATS2, 9, 129)                   # from its second bar on
 silence(3, 80); put(3, 95*bar, HATS2, 9, 129); silence(3, 144)
 for at, src in [(4, 4), (8, 8), (48, 48), (56, 48), (64, 48), (72, 48), (80, 80), (88, 88), (96, 96), (104, 104), (112, 96), (120, 104), (128, 128), (132, 132), (136, 136), (140, 132), (143, 143)]: put(2, at*bar, PH[src])
-for b in (127,): silence(2, b)
+put(2, 127*bar-2, END)
 assert song[2][0] == (0, 0, 0, 0); song[2][0] = (0, 0, 0xF, 170)
 
 pats, order = [], []
