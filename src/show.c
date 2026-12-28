@@ -264,11 +264,28 @@ INLINE void solid(s16 *near, s16 *val, int w, int h, const Corner *a, const Corn
 		}
 	}
 }
-static s16 *near, *val;                                         /* MAP x MAP; val is as large as the picture, for the striped torus */
-static int used_x0, used_x1, used_y0, used_y1;                  /* where val is not the torus' background */
-static void all_used(void) { used_x0 = used_y0 = 0; used_x1 = W; used_y1 = H; }
+static s16 *near, *val;                                         /* MAP x MAP; val is as large as a picture, for the triangles too */
+static s16 *strip;                                              /* the lines top_ to end_ of the striped torus: they stay in the data cache */
+static int top_, end_;
 static void clear(s16 *p, int n) { u32 *q = (u32 *)p; for (n /= 8; n; n--) { *q++ = 0; *q++ = 0; *q++ = 0; *q++ = 0; } }
 
+/* the few large triangles, on their own: or each small one would save the registers that this takes */
+static __attribute__((noinline)) void large(const Spot *a, const Spot *b, const Spot *c)
+{
+	const Corner f[3] = { { a->x / 256.f, a->y / 256.f - top_, 0, a->v / 65536.f }, { b->x / 256.f, b->y / 256.f - top_, 0, b->v / 65536.f }, { c->x / 256.f, c->y / 256.f - top_, 0, c->v / 65536.f } };
+	solid(0, strip, W, end_ - top_, f, f + 1, f + 2);
+}
+/* n pixels of stripes, v on by dv for each. The table's places are worked out two ahead: used at once, each would wait for its shift */
+INLINE void stripes_(s16 *j, int n, u32 v, u32 dv, const u16 *tab)
+{
+#ifndef HOST
+	u32 a, b, v1 = v + dv;
+	const u32 dv2 = 2 * dv;
+	for (; n > 1; n -= 2) __asm__ volatile("move.l %1,%3\n move.l %2,%4\n lsr.l %7,%3\n lsr.l %7,%4\n add.l %5,%1\n add.l %5,%2\n"
+		" move.w (%6,%3.l*2),(%0)+\n move.w (%6,%4.l*2),(%0)+" : "+a"(j), "+d"(v), "+d"(v1), "=&d"(a), "=&d"(b) : "r"(dv2), "a"(tab), "d"(22) : "cc", "memory");
+#endif
+	for (; n; n--, v += dv) *j++ = tab[v >> 22];
+}
 /* solid() of the striped torus for a small triangle, in whole numbers but for the slope of v: thousands of them in a picture */
 static void stripe(const Spot *a, const Spot *b, const Spot *c)
 {
@@ -282,15 +299,15 @@ static void stripe(const Spot *a, const Spot *b, const Spot *c)
 	float k;
 	#define FAR_(n) ((u32)((n) + LARGE) >= 2 * LARGE)
 	if (FAR_(bx) | FAR_(by) | FAR_(cx) | FAR_(cy)) {
-		const Corner f[3] = { { a->x / 256.f, a->y / 256.f, 0, a->v / 65536.f }, { b->x / 256.f, b->y / 256.f, 0, b->v / 65536.f }, { c->x / 256.f, c->y / 256.f, 0, c->v / 65536.f } };
-		solid(0, val, W, H, f, f + 1, f + 2); return;
+		large(a, b, c); return;
 	}
 	d = bx * cy - cx * by;
 	if (d > -65) return;
 	if (a->y > b->y) { t = a; a = b; b = t; d = -d; }
 	if (b->y > c->y) { t = b; b = c; c = t; d = -d; }
 	if (a->y > b->y) { t = a; a = b; b = t; d = -d; }
-	y = a->y < 0 ? 0 : a->y + 128 >> 8; y1 = c->y > H << 8 ? H : c->y + 128 >> 8;
+	y = a->y + 128 >> 8; if (y < top_) y = top_;
+	y1 = c->y + 128 >> 8; if (y1 > end_) y1 = end_;
 	if (y >= y1) return;
 	bx = b->x - a->x; by = b->y - a->y; cx = c->x - a->x; cy = c->y - a->y;
 	vb = b->v - a->v >> 4; vc = c->v - a->v >> 4;
@@ -305,7 +322,7 @@ static void stripe(const Spot *a, const Spot *b, const Spot *c)
 	#define SIDE_(x_, dx_, p, q) { const int k_ = ((q)->x - (p)->x) * 32768 / ((q)->y - (p)->y); dx_ = 2 * k_; x_ = (p)->x * 256 + ((y * 256 + 128 - (p)->y) * k_ >> 7); }
 	SIDE_(p, dp, a, c)
 	mid = b->y + 128 >> 8; if (mid > y1) mid = y1;
-	o = val + y * W;
+	o = strip + (y - top_) * W;
 	for (part = 0; part < 2; part++) {
 		const int end = part ? y1 : mid;
 		if (y >= end) continue;
@@ -317,7 +334,7 @@ static void stripe(const Spot *a, const Spot *b, const Spot *c)
 			if (x < 0) x = 0; if (x1 > W) x1 = W;
 			if (x >= x1) continue;
 			v = v0 + (u32)(x - x0) * dv; j = o + x;
-			for (x1 -= x; x1; x1--, v += dv) *j++ = tab[v >> 22];
+			stripes_(j, x1 - x, v, dv, tab);
 		}
 	}
 }
@@ -465,7 +482,7 @@ static void (*lit_shapes)(int b);
 static void lit_start(void (*shapes)(int), Row *row)            /* a white picture for tri_put() or dot_put(); in val */
 {
 	int i;
-	lit = (u8 *)val; tris = (Tri *)(lit + 24576); ntri = 0; all_used(); lit_row = row; lit_shapes = shapes;
+	lit = (u8 *)val; tris = (Tri *)(lit + 24576); ntri = 0; lit_row = row; lit_shapes = shapes;
 	for (i = 0; i < BAND_H * (W + 2 * MARGIN); i++) lit[i] = 255;
 }
 static void light_band(int b)                                   /* the shapes of a band, and out with it */
@@ -556,7 +573,7 @@ static void torus_map(float t)
 	M34 m = euler(C(ht_rx), C(ht_ry), C(ht_rz)), cam = look(eye, to);
 	int i, j, k;
 	m.o.x = -1.44f; m.o.y = -.46f;
-	clear(near, MAP * MAP); clear(val, MAP * MAP); all_used();
+	clear(near, MAP * MAP); clear(val, MAP * MAP);
 	for (i = 0; i <= 36; i++) {
 		const float a = i * (2 * PI / 36), sa = sin_(a), ca = cos_(a);
 		Corner *q = g[i & 1], *o = g[~i & 1];
@@ -924,7 +941,11 @@ enum { MAJ = 72, MIN = 36 };
 static float sn[MAJ + 1], cs[MAJ + 1];                          /* a turn; MIN is half of MAJ */
 static void scene_torus(float t, Row *row)                      /* 89.65 - 106.46: stripes by the distance from the camera */
 {
-	static Spot g[2][2][MIN + 1];                           /* the last two circles of each half */
+	enum { LOW = 3 };                                       /* 8 lines a strip in hires, else 16: 20 KB. The colours and the points want the cache too */
+	static Spot all[2][MAJ / 2 + 1][MIN + 1];               /* the circles of each half */
+	static u16 bin[MAXH >> LOW][MAJ * MIN], bins[MAXH >> LOW];              /* the pieces that each strip shows, the far ones first */
+	static u8 fulls[(2 << LOW) + 2][MAXW / 8];              /* 8 pixels that are all the torus */
+	const int high = W > 640 ? LOW : LOW + 1;
 	int ring[MIN + 1][4];                                   /* the tube's circle: how far from the axis, 1 << 14 = 1, and what its height adds, 1 << 28 = 1 */
 	u32 *const line = draw_line;
 	const float zcam = C(zt_z), mix = C(zt_mix), major = .02f + 1.31f * mix, minor = 1.614f - 1.07f * mix, tri = 1.0f * C(zt_tri);
@@ -933,11 +954,8 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 	const float zo = major + minor - zcam;
 	const int zo_ = zo * 65536, off_ = (off - (int)off) * 65536, fine = H > 360 ? 21 : 22;
 	int x0 = W << 8, x1 = 0, y0 = H << 8, y1 = 0;           /* the torus' place on the screen */
-	int i, j, k, y, x, side, far_;
-	for (y = used_y0; y < used_y1; y++) {
-		Pair *q = (Pair *)(val + y * W + used_x0);
-		for (i = used_x1 - used_x0 >> 3; i; i--) { *q++ = ~(u32)TWO; *q++ = ~(u32)TWO; *q++ = ~(u32)TWO; *q++ = ~(u32)TWO; }
-	}
+	int i, j, k, y, x, side, far_, b, ux0, ux1, uy0, uy1;
+	for (b = 0; b < MAXH >> LOW; b++) bins[b] = 0;
 	/* seen from anywhere, a slice of the torus can only be hidden by slices nearer to the camera's side: from the far one on,
 	   both ways round in turns: the halves meet at a slice's edge, not right behind each other, so the near slices must come last */
 	far_ = round_(atan2_(m.x.z, m.y.z) * (MAJ / (2 * PI))) + (zo < 0 ? MAJ / 2 : MAJ);
@@ -950,7 +968,7 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 		const int at_ = (far_ + side * k + MAJ) % MAJ;
 		const float sa = sn[at_], ca = cs[at_];
 		const int ex = (sa * m.x.x + ca * m.y.x) * (1 << 14), ey = (sa * m.x.y + ca * m.y.y) * (1 << 14), ez = (sa * m.x.z + ca * m.y.z) * (1 << 14);     /* from the middle outwards */
-		Spot *const q = g[side > 0][k & 1], *const was_ = g[side > 0][~k & 1], *const hi = side > 0 ? q : was_, *const lo = side > 0 ? was_ : q;
+		Spot *const q = all[side > 0][k], *const was_ = q - (MIN + 1), *const hi = side > 0 ? q : was_, *const lo = side > 0 ? was_ : q;
 		for (j = 0; j <= MIN; j++) {
 			const int *const c = ring[j], pz = zo_ + (c[0] * ez + c[3] >> 12), z = pz < 9830 ? 9830 : pz, f = (int)(H / 2 * COT * (1 << fine)) / z;
 			q[j].x = W * 128 + ((c[0] * ex + c[1] >> 16) * f >> fine - 12); q[j].y = H * 128 - ((c[0] * ey + c[2] >> 16) * f >> fine - 12);
@@ -962,7 +980,13 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 				#define ALL(x_) ((hi[j].x_ & hi[j - 1].x_ & lo[j].x_ & lo[j - 1].x_) < 0)
 				#define NONE(x_, w) (((w) - hi[j].x_ & (w) - hi[j - 1].x_ & (w) - lo[j].x_ & (w) - lo[j - 1].x_) < 0)
 				if (ALL(x) || ALL(y) || NONE(x, W << 8) || NONE(y, H << 8)) continue;
-				stripe(hi + j, hi + j - 1, lo + j); stripe(hi + j - 1, lo + j - 1, lo + j);
+				{
+					int a = hi[j].y, c = a;
+					#define TAKE(p) if ((p).y < a) a = (p).y; if ((p).y > c) c = (p).y;
+					TAKE(hi[j - 1]) TAKE(lo[j]) TAKE(lo[j - 1])
+					a = a + 128 >> 8; c = (c + 128 >> 8) - 1; if (a < 0) a = 0; if (c >= H) c = H - 1;
+					if (a <= c) for (b = a >> high; b <= c >> high; b++) bin[b][bins[b]++] = (side > 0) << 12 | k << 6 | j;
+				}
 			}
 		}
 	}
@@ -970,35 +994,66 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 	stamp();                                /* as in draw_all() */
 #endif
 	x0 = (x0 >> 8) - 1; x1 = (x1 >> 8) + 2; y0 = (y0 >> 8) - 1; y1 = (y1 >> 8) + 2;
-	used_x0 = x0 < 0 ? 0 : x0 & ~7; used_x1 = x1 > W ? W : x1 + 7 & ~7; used_y0 = y0 < 0 ? 0 : y0; used_y1 = y1 > H ? H : y1;
-	if (used_x1 < used_x0) used_x1 = used_x0;
-	for (y = 0; y < H; y++) {
-		const Pair *const p = (const Pair *)(val + y * W), *const up = y ? p - W / 2 : p, *const down = y < H - 1 ? p + W / 2 : p;
-		if (y == 0 || y == used_y0 || y == used_y1 || tri > 0) for (x = 0; x < W / 2; x++) line[x] = ~0;
-		if (y >= used_y0 && y < used_y1) for (x = used_x0 >> 1; x < used_x1 >> 1; x++) {
-			const Pair *const q = p + x;
-			const u32 c = pair(q);
-			if (!(c & TWO)) { line[x] = ~0; continue; }
-			if (x && x < W / 2 - 1 && (c & q[-1] & q[1] & up[x] & down[x] & TWO) == TWO) { line[x] = c; continue; }
-			{                                       /* the outline: a quarter of white for each neighbour that is background */
-				const u32 u = pair(up + x), d = pair(down + x), l = (x ? pair(q - 1) << 16 : c & 0xffff0000) | c >> 16, r = c << 16 | (x < W / 2 - 1 ? pair(q + 1) >> 16 : c & 0xffff);
-				u32 o = 0;
-				for (i = 16; i >= 0; i -= 16) {
-					#define OUT(w) (~(w) >> i + 5 & 1)
-					const int v = c >> i + 3 & 0xfc;
-					o = o << 16 | (OUT(c) ? 0xffff : grey565(v + ((255 - v) * (int)(OUT(l) + OUT(r) + OUT(u) + OUT(d)) >> 2)));
+	ux0 = x0 < 0 ? 0 : x0 & ~7; ux1 = x1 > W ? W : x1 + 7 & ~7; uy0 = y0 < 0 ? 0 : y0; uy1 = y1 > H ? H : y1;
+	if (ux1 < ux0) ux1 = ux0;
+	/* strip by strip, and the outline of a line when the next one is there: so two lines of each strip stay for the next */
+	strip = val + 2 * W;
+	for (b = 0; b << high < H; b++) {
+		const int lines = 1 << high;
+		top_ = b << high; end_ = top_ + lines > H ? H : top_ + lines;
+		for (y = 0; y < end_ - top_ + 2; y++) {
+			Pair *q = (Pair *)(val + y * W + ux0);
+			const Pair *old = q + lines * (W / 2);
+			if (y < 2 && b) { for (i = ux1 - ux0 >> 1; i; i--) *q++ = *old++; for (i = ux0 >> 3; i < ux1 >> 3; i++) fulls[y][i] = fulls[y + lines][i]; }
+			else for (i = ux1 - ux0 >> 3; i; i--) { *q++ = ~(u32)TWO; *q++ = ~(u32)TWO; *q++ = ~(u32)TWO; *q++ = ~(u32)TWO; }
+		}
+		for (i = 0; i < bins[b]; i++) {
+			const int id = bin[b][i];
+			const Spot *const q = all[id >> 12][id >> 6 & 63] + (id & 63), *const was_ = q - (MIN + 1), *const hi = id >> 12 ? q : was_, *const lo = id >> 12 ? was_ : q;
+			stripe(hi, hi - 1, lo); stripe(hi - 1, lo - 1, lo);
+		}
+		for (y = 2; y < end_ - top_ + 2; y++) {
+			const Pair *q = (const Pair *)(val + y * W + ux0);
+			for (i = ux0 >> 3; i < ux1 >> 3; i++, q += 4) fulls[y][i] = !(~(q[0] & q[1] & q[2] & q[3]) & TWO);
+		}
+		for (y = b ? top_ - 1 : 0; y < (end_ == H ? H : end_ - 1); y++) {
+			const int at_ = y - top_ + 2;
+			const Pair *const p = (const Pair *)(val + at_ * W), *const up = y ? p - W / 2 : p, *const down = y < H - 1 ? p + W / 2 : p;
+			const u8 *const full = fulls[at_], *const over = y ? full - MAXW / 8 : full, *const under = y < H - 1 ? full + MAXW / 8 : full;
+			int e;
+			if (y == 0 || y == uy0 || y == uy1 || tri > 0) for (x = 0; x < W / 2; x++) line[x] = ~0;
+			if (y >= uy0 && y < uy1) for (e = ux0 >> 3; e < ux1 >> 3; e++) {
+				const Pair *q = p + (x = e * 4);
+				/* well inside: as they are */
+				if (full[e] & over[e] & under[e] && e && e < (W >> 3) - 1 && (q[-1] & q[4] & TWO) == TWO) {
+					line[x] = pair(q); line[x + 1] = pair(q + 1); line[x + 2] = pair(q + 2); line[x + 3] = pair(q + 3); continue;
 				}
-				line[x] = o;
+				for (; x < e * 4 + 4; x++, q++) {
+					const u32 c = pair(q);
+					if (!(c & TWO)) { line[x] = ~0; continue; }
+					if (x && x < W / 2 - 1 && (c & q[-1] & q[1] & up[x] & down[x] & TWO) == TWO) { line[x] = c; continue; }
+					{                                       /* the outline: a quarter of white for each neighbour that is background */
+						const u32 u = pair(up + x), d = pair(down + x), l = (x ? pair(q - 1) << 16 : c & 0xffff0000) | c >> 16, r = c << 16 | (x < W / 2 - 1 ? pair(q + 1) >> 16 : c & 0xffff);
+						u32 o = 0;
+						for (i = 16; i >= 0; i -= 16) {
+							#define OUT(w) (~(w) >> i + 5 & 1)
+							const int v = c >> i + 3 & 0xfc;
+							o = o << 16 | (OUT(c) ? 0xffff : grey565(v + ((255 - v) * (int)(OUT(l) + OUT(r) + OUT(u) + OUT(d)) >> 2)));
+						}
+						line[x] = o;
+					}
+				}
 			}
-		}
-		if (tri > 0) {                                  /* the triangle behind, where nothing hides it */
-			const float k_ = H / 2 * COT / (20.02f - zcam), top = H / 2 - 2 * tri * k_, h = 3 * tri * k_, in = y + .5f - top;
-			if (in > 0 && in < h) {
-				const float half = in * .57735f;
-				for (x = W / 2 - half + .5f; x < (int)(W / 2 + half + .5f); x++) if (!(val[y * W + x] & INSIDE)) line[x >> 1] &= x & 1 ? 0xffff0000 : 0xffff;
+			if (tri > 0) {                                  /* the triangle behind, where nothing hides it */
+				const float k_ = H / 2 * COT / (20.02f - zcam), top = H / 2 - 2 * tri * k_, h = 3 * tri * k_, in = y + .5f - top;
+				if (in > 0 && in < h) {
+					const float half = in * .57735f;
+					const s16 *const v = (const s16 *)p;
+					for (x = W / 2 - half + .5f; x < (int)(W / 2 + half + .5f); x++) if (x < ux0 || x >= ux1 || !(v[x] & INSIDE)) line[x >> 1] &= x & 1 ? 0xffff0000 : 0xffff;
+				}
 			}
+			row(y, line);
 		}
-		row(y, line);
 	}
 }
 
@@ -1078,7 +1133,7 @@ int show_init(void *(*big)(unsigned long), int hires)
 	if (!m) return 0;
 	draw_init(m, hires);
 	near = big(MAP * MAP * 2L); val = big(W * H * 2L); maps = big(MAPS * (long)(MAP * MAP));
-	shades(); all_used();
+	shades();
 	for (i = 0; i <= MAJ; i++) { sn[i] = sin_(i * (2 * PI / MAJ)); cs[i] = cos_(i * (2 * PI / MAJ)); }
 	return near && val && maps;
 }
