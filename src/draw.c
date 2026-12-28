@@ -96,6 +96,7 @@ INLINE void edge(float ax, float ay, float bx, float by, int col)
 	if (y0 >= y1) return;
 	s = (bx - ax) / (by - ay);
 	x = ax + s * (y0 * (1 / 16.f) - ay);
+	if (y1 - y0 < 16 && ay > 0 && by < low) { s = (bx - ax) * 16 / (y1 - y0); x = ax; }     /* short and flat: rounded, it would start far away */
 	end = x + s * ((y1 - y0) * (1 / 16.f));
 	if (x >= W && end >= W) return;         /* right of the screen: nothing to see */
 	/* whole lines left or right of it, at the start and at the end: cut = where the edge comes in or goes out */

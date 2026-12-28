@@ -37,15 +37,27 @@ static void hsb(float hue, float sat, float bri, float keep, float *c)  /* keep:
 static float step3(float a, float b, float x) { x = clampf((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }
 static float within(float u, float a, float b, float soft) { return step3(a, a + soft, u) * (1 - step3(b, b + soft, u)); }
 static struct { V3 pa, aa, fa, pb, ab, fb; float sin0, spa, spb; } rib;
-static V3 rib_at(float u, float i)
+/* n points of ribbon i's way, from u on, du apart. Each of its six waves goes on by turning: a sine is slow, a product is not */
+static void rib_way(V3 *way, int n, float u, float du, float i)
 {
-	const float s = within(u, rib.sin0, 819, 72.1f), a = i * rib.spa, b = i * rib.spb;
-	V3 p;
-	p.x = s * (sin_(u * rib.pa.x + rib.fa.x + a) * rib.aa.x + sin_(u * rib.pb.x + rib.fb.x + b) * rib.ab.x);
-	p.y = s * (sin_(u * rib.pa.y + rib.fa.y + a) * rib.aa.y + sin_(u * rib.pb.y + rib.fb.y + b) * rib.ab.y);
-	p.z = s * (sin_(u * rib.pa.z + rib.fa.z + a) * rib.aa.z + sin_(u * rib.pb.z + rib.fb.z + b) * rib.ab.z);
-	p.y += (u + 72.09f) * 2.46f * within(u, -200.6f, -84.51f, 21.94f);
-	return p;
+	struct { float s, c, ds, dc; } w[6];
+	int k;
+	for (k = 0; k < 6; k++) {
+		const float *const g = &rib.pa.x + (k > 2 ? 6 : 0) + k, a = u * g[0] + g[6] + i * (k > 2 ? rib.spb : rib.spa);
+		w[k].s = g[3] * sin_(a); w[k].c = g[3] * cos_(a); w[k].ds = sin_(du * g[0]); w[k].dc = cos_(du * g[0]);
+	}
+	for (; n; n--, way++, u += du) {
+		const float s = within(u, rib.sin0, 819, 72.1f);
+		way->x = s * (w[0].s + w[3].s); way->y = s * (w[1].s + w[4].s) + (u + 72.09f) * 2.46f * within(u, -200.6f, -84.51f, 21.94f); way->z = s * (w[2].s + w[5].s);
+		for (k = 0; k < 6; k++) { const float v = w[k].s; w[k].s = v * w[k].dc + w[k].c * w[k].ds; w[k].c = w[k].c * w[k].dc - v * w[k].ds; }
+	}
+}
+/* the slope at p[0], a step long, of a curve through p[-2] to p[2] */
+INLINE V3 slope(const V3 *p)
+{
+	#define SLOPE(x) ((p[1].x - p[-1].x) * (2 / 3.f) - (p[2].x - p[-2].x) * (1 / 12.f))
+	const V3 s = { SLOPE(x), SLOPE(y), SLOPE(z) };
+	return s;
 }
 static float ink(float x) { return exp_(-x); }
 
@@ -127,13 +139,13 @@ static void smear(float t, Row *row)
 }
 static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7 */
 {
-	enum { STEPS = 64, MOST = 8 };
+	enum { STEPS = 128 };
 	const float shift = C(ex_shift), wide = C(ex_width), step = C(ex_ribshift), s0 = C(ex_spin0), s1 = C(ex_spin1), phase = C(ex_phase), each = C(ex_ribspin);
 	const float shake = C(ex_shake), lift = 2 * C(ex_lift) - 1, power = .5f / C(ex_gamma), blur = C(ex_blur);
 	V3 eye = { C(ex_px), C(ex_py), C(ex_pz) }, to = { C(ex_tx), C(ex_ty), C(ex_tz) };
 	M34 cam;
 	const int smeared = fabs_(blur) > .002f, w = W, h = H;
-	int i, j, k, m, parts;
+	int i, j, k, len;
 	if (smeared) draw_size(SW, SH);
 	eye.x += shake * sin_(t * 71); eye.y += shake * sin_(t * 83 + 1);
 	cam = look(eye, to);
@@ -145,7 +157,7 @@ static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7
 		static const float cyan[4][3] = { { 0, 1, 1 }, { 0, 0, 1 }, { 1, 0, 1 }, { 1, 1, 0 } };
 		float d = (.5f + .15f * i) * 3, c[3];
 		V2 a = { 0, 0 }, b = { 0, 0 }, p = { 0, 0 };    /* the two sides, a step ago */
-		V3 way[STEPS + 4];
+		V3 way[STEPS + 6], t0, t1;
 		float tp = 1;                           /* where p is: 0 = a, 1 = b */
 		int seen = 0, face = 0;                 /* face: the last piece's colour, 0 = no piece */
 		const int ink_ = RGB + 3 + i;
@@ -156,25 +168,38 @@ static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7
 			c[j] = -32 * log_(maxf(v, .03f));       /* no stronger: at a curl so many lie on each other that the sum gets to 21000 */
 		}
 		colour(ink_, 0, round_(c[0]), round_(c[1]), round_(c[2])); colour(ink_ + 7, 0, 2 * round_(c[0]), 2 * round_(c[1]), 2 * round_(c[2]));
-		for (j = 0; j < STEPS + 4; j++) way[j] = rib_at(-44.75f + (j - 1) * (89.5f / STEPS) + shift + i * step, i);
-		for (j = m = 0; j <= STEPS; ) {
-			/* a curve from way[j + 1] to the next, in as many pieces as keep it within a fraction of a pixel: how far from
-			   straight the middle is, and how much the sides turn round it, on the picture's plane */
-			const V3 *n = way + j;
-			if (!m) {
-				const V3 t0 = { n[2].x - n[0].x, n[2].y - n[0].y, n[2].z - n[0].z }, t1 = { n[3].x - n[1].x, n[3].y - n[1].y, n[3].z - n[1].z };
-				const float x = t1.x - t0.x, y = t1.y - t0.y, z = t1.z - t0.z, near = maxf(mul(&cam, n[1].x, n[1].y, n[1].z).z, 1);
-				const float turn = 1 - (t0.x * t1.x + t0.y * t1.y) / sqrt_((t0.x * t0.x + t0.y * t0.y) * (t1.x * t1.x + t1.y * t1.y) + 1e-12f);
-				parts = j == STEPS ? 1 : minf(1 + sqrt_((sqrt_(x * x + y * y + z * z) * .5f + wide * turn) * H / near * .5f), MOST);
+		rib_way(way, STEPS + 6, -44.75f - 2 * (89.5f / STEPS) + shift + i * step, 89.5f / STEPS, i);
+		float at = 0, even = 1, some = 1;
+		for (j = 0; j <= STEPS; ) {
+			/* a curve from way[j + 2] to the next, or the one after that where it is straight, in pieces that keep it within a fraction of a pixel: even, by how far from
+			   straight the middle is, and shorter where the sides turn: they turn as d does on the plane z = 0, so nearly all at
+			   once where it goes along z. some: the tangent of the turn a piece may make */
+			const V3 *n = way + j + 2;
+			if (at == 0) {
+				const float near = H / maxf(mul(&cam, n->x, n->y, n->z).z, 1);
+				float bend;
+				some = minf(3 / sqrt_(wide * near), 1); t0 = slope(n);
+				for (len = j + 2 <= STEPS ? 2 : 1; ; len = 1) {
+					t1 = slope(j < STEPS ? n + len : n);
+					const float x = t1.x - t0.x, y = t1.y - t0.y, z = t1.z - t0.z;
+					bend = (x * x + y * y + z * z) * near * near * .25f;    /* the square of the pieces' square */
+					if (len == 1 || bend < .25f && fabs_(t0.x * t1.y - t0.y * t1.x) < some * (t0.x * t1.x + t0.y * t1.y)) break;
+				}
+				even = bend < 1 ? 1 : 1.f / (int)(1 + sqrt_(sqrt_(bend)));
+				if (len == 2) { t0.x += t0.x; t0.y += t0.y; t0.z += t0.z; t1.x += t1.x; t1.y += t1.y; t1.z += t1.z; }
 			}
-			const float at = m / (float)parts, u = -44.75f + (j + at) * (89.5f / STEPS) + shift + i * step;
-			V3 mid, d, o, e, l, r;
-			#define ON(x) { const float a_ = (n[2].x - n[0].x) * .5f, b_ = (n[3].x - n[1].x) * .5f, c_ = n[2].x - n[1].x, q = 3 * c_ - 2 * a_ - b_, w_ = a_ + b_ - 2 * c_; \
-				mid.x = n[1].x + at * (a_ + at * (q + at * w_)); d.x = a_ + at * (2 * q + at * 3 * w_); }
+			const float u = -44.75f + (j + at * len) * (89.5f / STEPS) + shift + i * step;
+			V3 mid, d, o, e, l, r, more;
+			#define ON(x) { const float a_ = t0.x, b_ = t1.x, c_ = n[len].x - n[0].x, q = 3 * c_ - 2 * a_ - b_, w_ = a_ + b_ - 2 * c_; \
+				mid.x = n[0].x + at * (a_ + at * (q + at * w_)); d.x = a_ + at * (2 * q + at * 3 * w_); more.x = 2 * q + at * 6 * w_; }
 			ON(x) ON(y) ON(z)
 			const float turn_ = ((u + phase) / 17.36f + each * i) * within(u, s0, s1, 123.2f), cs = cos_(turn_), sn = sin_(turn_);
 			float f = 1 / sqrt_(d.x * d.x + d.y * d.y + d.z * d.z + 1e-12f), g;
-			if (++m == parts) { m = 0; j++; }
+			{
+				const float rest = fabs_(d.x * more.y - d.y * more.x) - some * (d.x * more.x + d.y * more.y);
+				at += rest > 0 ? minf(even, some * (d.x * d.x + d.y * d.y) / rest + 1e-3f) : even;
+				if (at > .98f || j == STEPS) { at = 0; j += len; }
+			}
 			d.x *= f; d.y *= f; d.z *= f; g = 1 / sqrt_(d.x * d.x + d.y * d.y + 1e-12f);
 			o.x = d.y * g; o.y = -d.x * g; o.z = 0;
 			e.x = o.x * cs + (d.y * o.z - d.z * o.y) * sn; e.y = o.y * cs + (d.z * o.x - d.x * o.z) * sn; e.z = o.z * cs + (d.x * o.y - d.y * o.x) * sn;
@@ -191,13 +216,14 @@ static void scene_ribbons(float t, Row *row)                    /* 135.2 - 156.7
 					   faces as now says, from q to b the other way. p: the same of the piece before. What the two have in common cancels */
 					const int cross = a0 * b0 < 0 && a1 * b1 < 0, now = (cross ? a0 : b0 + nx * (na.y - a.y) - ny * (na.x - a.x)) > 0 ? ink_ : ink_ + NEG;
 					const float tq = cross ? a1 / (a1 - b1) : 1;
-					const V2 q = { a.x + wx * tq, a.y + wy * tq };
+					V2 q = b;
+					if (cross) { q.x = a.x + wx * tq; q.y = a.y + wy * tq; }
 					if (!face) { poly_edge(a, q, now); poly_edge(b, q, now); }
 					else if (face != now) { poly_edge(a, tp < tq ? p : q, now + 7); poly_edge(b, tp < tq ? q : p, now + 7); }
 					else if (tp != tq) poly_edge(p, q, now + 7);
 					poly_edge(na, a, now);
 					if (cross) poly_edge(nb, b, now); else poly_edge(b, nb, now);
-					face = now; tp = cross ? a0 / (a0 - b0) : 1; p.x = na.x + nx * tp; p.y = na.y + ny * tp;
+					face = now; tp = cross ? a0 / (a0 - b0) : 1; p = cross ? q : nb;      /* the very same point, or the outline stays open: a line across the picture */
 				}
 				a = na; b = nb; seen = 1;
 			} else { if (face) { poly_edge(p, a, face); poly_edge(p, b, face); } seen = face = 0; }
