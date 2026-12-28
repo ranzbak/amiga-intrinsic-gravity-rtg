@@ -957,6 +957,10 @@ static void scene_torus(float t, Row *row)                      /* 89.65 - 106.4
 			if (q[j].x < x0) x0 = q[j].x; if (q[j].x > x1) x1 = q[j].x; if (q[j].y < y0) y0 = q[j].y; if (q[j].y > y1) y1 = q[j].y;
 			if (k && j) {
 				if (hi[j].z < 10486 || hi[j - 1].z < 10486 || lo[j].z < 10486 || lo[j - 1].z < 10486) continue;
+				/* beside, above or below the screen: near the end most of it is */
+				#define ALL(x_) ((hi[j].x_ & hi[j - 1].x_ & lo[j].x_ & lo[j - 1].x_) < 0)
+				#define NONE(x_, w) (((w) - hi[j].x_ & (w) - hi[j - 1].x_ & (w) - lo[j].x_ & (w) - lo[j - 1].x_) < 0)
+				if (ALL(x) || ALL(y) || NONE(x, W << 8) || NONE(y, H << 8)) continue;
 				stripe(hi + j, hi + j - 1, lo + j); stripe(hi + j - 1, lo + j - 1, lo + j);
 			}
 		}
