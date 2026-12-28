@@ -9,7 +9,7 @@ T=$(ls -d ~/.vscode/extensions/bartmanabyss.amiga-debug-*/bin/linux/opt/bin | ta
 sim=$1 times=$2; shift 2
 [ -z "$IRQ" ] || { set -- "$@" -DIRQ; more="+irq=rand +seed=${SEED:-1}"; }
 d=$(mktemp -d); trap 'rm -r "$d"' EXIT
-${T}gcc -m68060 -mhard-float -malign-int -mno-strict-align -Ofast -fsingle-precision-constant -nostdlib -fomit-frame-pointer -fno-tree-loop-distribute-patterns -w \
+${T}gcc -m68060 -mhard-float -malign-int -mno-strict-align -Ofast -fsingle-precision-constant -nostdlib -fomit-frame-pointer -fno-tree-loop-distribute-patterns -fno-jump-tables -w \
   -g -flto -flto-partition=one -fwhole-program -DBENCH "-DTIMES=$times" "$@" -Isrc -Wl,--defsym=OFF=${OFF:-0},-T,tools/bench/ld.x ${SRC:-tools/bench/main.c src/show.c src/draw.c src/ammx.S} -o "$d/x.elf" 2>&1 | { grep -v RWX || true; }
 python3 tools/bench/elf2bin.py "$d/x.elf" "$d/x.bin"
 python3 -c 'import sys; b = open(sys.argv[1], "rb").read(); print(*(b[i:i + 2].hex() for i in range(0, len(b), 2)), sep="\n")' "$d/x.bin" > "$d/x.hex"

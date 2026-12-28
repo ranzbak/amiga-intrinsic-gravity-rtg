@@ -5,7 +5,7 @@ CORE    = src/draw.c src/show.c src/player.c
 HDR     = $(wildcard src/*.h)
 WARN    = -Wall -Wextra -Wno-parentheses -Wno-sign-compare -Wno-misleading-indentation
 M68K    = -m68060 -mhard-float -malign-int -mno-strict-align -Ofast -fsingle-precision-constant -nostdlib -fomit-frame-pointer \
-          -fno-tree-loop-distribute-patterns -Wno-pointer-sign -Wno-volatile-register-var -Wno-unused-parameter -Wno-array-bounds
+          -fno-tree-loop-distribute-patterns -fno-jump-tables -Wno-pointer-sign -Wno-volatile-register-var -Wno-unused-parameter -Wno-array-bounds
 BAD     = \s(fint\.|fintx|fmovecr|f[sd]?(sin|cos|tan|etox|log|mod|rem|scale|sgl)|(mul|div)[su]\.l .*,d[0-7],d[0-7]|movep)
 HOST    = gcc -g -DHOST -ffast-math -fsingle-precision-constant $(WARN) src/host.c $(CORE) -lm
 
@@ -14,7 +14,7 @@ all: Intrinsic Intrinsic.info
 # elf2hunk makes a far PC-relative jump an absolute one: LoadSeg then sends it astray
 NEAR    = @! $(CROSS)objdump -r $< | grep R_68K_PC32 || { echo "$<: a jump that elf2hunk breaks"; false; }
 # no instruction that a 68060 or 68080 leaves to software: fmovecr, sines and the like, 64 bit mul and div, movep
-# (ammx.S is left out: objdump does not know its words)
+# (ammx.S is left out: objdump does not know its words; no jump tables, for it takes them for instructions)
 Intrinsic: build/intrinsic.elf
 	$(NEAR)
 	@! $(CROSS)objdump -d $< | sed '/<am_[a-z]*>:$$/,/^$$/d' | grep -E '$(BAD)' || { echo "$<: not for a 68060"; false; }
