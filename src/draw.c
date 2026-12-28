@@ -501,6 +501,7 @@ static void one_line(int y, int mode, const Px *bg, u32 *out)
 }
 
 void draw_half(void) { lines(H / 2); }
+void draw_thin(void) { bs = 2; }
 void draw_all(int mode, const Px *bg, Row *row)
 {
 	u32 *const line = draw_line;

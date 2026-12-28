@@ -718,6 +718,7 @@ static void scene_lace(float t, Row *row)                       /* 31.62 - 39.26
 	const View v = view(-C(iso_z), 120, 0, 0);
 	const float s = C(iso_s) + C(iso_beat), wipe = C(iso_wipe);
 	Blur b;
+	draw_thin();
 	colour(WHITE, 0, 256, 0, 0); colour(HIDE, 0, 0, 256, 0);
 	b.from = b.to = v; b.col = WHITE; b.still = 1; b.lit = 0; big_cells(&b, &v, 0);
 	halftone(&b, s, map_near(t));
@@ -898,6 +899,7 @@ static void scene_rings(float t, Row *row)                      /* 67.76 - 89.65
 	const float amp = C(wr_amp), phase = C(wr_phase), a = C(wr_ba), b = C(wr_bb), rot = C(wr_rot);
 	View v = view(-C(wr_z), 0, 0, 0);
 	int i;
+	draw_thin();
 	colour(WHITE, 256, 256, 256, 256);
 	v = turn(&v, 0, 0, 1, 1, rot);
 	for (i = 0; i <= 24; i++) {

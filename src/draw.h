@@ -43,6 +43,7 @@ void draw_keep(int from);
 void draw_kept(float right);
 void disc(float x, float y, float r, int col);
 void disc_fixed(int x, int y, int r, int col);  /* in 1 << FX; the caller adds to r what disc() adds */
+void draw_thin(void);           /* before the shapes: bands of 4 lines, quicker for some pictures: the lace and the rings */
 void draw_half(void);           /* before the shapes: this picture is the same turned half round, so only its upper half counts */
 typedef void Row(int y, const u32 *rgb565);             /* a finished line, W pixels; the lines come in any order */
 void draw_all(int mode, const Px *bg, Row *row);        /* bg: the sum at the left of each line, 4096 = 1.0 */
